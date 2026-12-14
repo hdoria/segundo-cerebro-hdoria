@@ -382,6 +382,9 @@ function applyRecordedTrace(graph, events) {
     else if (event.step_type === 'collector') nodeId = 'collector';
     else if (event.step_type === 'retrieval') nodeId = 'retrieval';
     else if (event.step_type === 'skill' && event.skill_ref) nodeId = `skill:${event.skill_ref}`;
+    // A review revision is a second call to the same model inside the output
+    // step; the model node keeps the state of the call that produced the run.
+    else if (event.step_type === 'model' && event.step_id === 'model-revision') continue;
     else if (event.step_type === 'model' && event.model_ref) {
       nodeId = `model:${event.model_ref}`;
       if (!graph.nodes.some((node) => node.id === nodeId)) graph.nodes.push(graphNode(

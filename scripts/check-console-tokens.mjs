@@ -7,7 +7,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TOKEN_GROUPS } from '../console/design/tokens.js';
-const GENERATED = new Set(['canvas.bundle.js','ui.bundle.js','note-workspace.bundle.js','library.bundle.js','styles.bundle.css']);
+const GENERATED = new Set(['canvas.bundle.js','ui.bundle.js','note-workspace.bundle.js','library.bundle.js','review-session.bundle.js','styles.bundle.css']);
 const COLOR = /#[\da-f]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab|lab|lch)\(/i;
 const UNIT = /(?<![\w-])-?(?:\d*\.)?\d+(?:px|rem|em|ch|vh|vw|ms|s)\b/i;
 const VISUAL_NUMBER = /^(?:font-weight|line-height|letter-spacing|opacity|z-index|stroke-width)$/;

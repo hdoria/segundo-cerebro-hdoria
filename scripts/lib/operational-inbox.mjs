@@ -12,6 +12,7 @@ const DIGEST = /^[a-f0-9]{64}$/;
 const MAX_BYTES = 1024 * 1024;
 const MAX_MARKS = 4000;
 const MAX_NOTICES = 5000;
+const MAX_BATCH = 100;
 const MAX_INPUTS = 10_000;
 const SIMULATIONS = new Set(['simulation', 'replay', 'test', 'fixture', 'demo', 'dry-run']);
 const MODE_UNAVAILABLE = Symbol('mode-unavailable');
@@ -94,8 +95,18 @@ function derive(root, model, decisions, autoImport) {
   };
   for (const routine of array(model?.routines)) {
     if (!token(routine.routine_id) || simulation(routine)) continue;
+    // A failure the same routine already overcame with a later completed run
+    // is no longer pending.
+    const recovered = array(routine.receipts)
+      .filter((receipt) => receipt.status === 'completed' && !simulation(receipt))
+      .map((receipt) => date(receipt.completed_at || receipt.started_at))
+      .filter(Boolean)
+      .sort()
+      .at(-1) || null;
     for (const receipt of array(routine.receipts)) {
       if (!FAILURE.has(receipt.status)) continue;
+      const failedAt = date(receipt.completed_at || receipt.started_at);
+      if (recovered && failedAt && failedAt < recovered) continue;
       const runId = typeof receipt.run_record_ref === 'string' && receipt.run_record_ref.startsWith('run-record:')
         ? token(receipt.run_record_ref.slice('run-record:'.length)) : token(receipt.run_id);
       if (runId) receiptRuns.add(runId);
@@ -216,14 +227,27 @@ export function operationalInbox(root, { model, decisions, autoImport = null, ar
 }
 
 export function markOperationalNoticeRead(root, { model, decisions, autoImport = null, id, fingerprint, read } = {}) {
-  if (!NOTICE.test(id) || !DIGEST.test(fingerprint) || typeof read !== 'boolean') throw new Error('inbox-request-invalid');
-  const notice = derive(root, model, decisions, autoImport).notices.find((item) => item.id === id);
-  if (!notice) throw new Error('not-found');
-  if (notice.fingerprint !== fingerprint) throw new Error('inbox-notice-stale');
+  return markOperationalNoticesRead(root, { model, decisions, autoImport, items: [{ id, fingerprint }], read }).items[0];
+}
+
+// One write for several notices: every item must still match its current
+// version, or nothing is marked.
+export function markOperationalNoticesRead(root, { model, decisions, autoImport = null, items, read } = {}) {
+  if (!Array.isArray(items) || !items.length || items.length > MAX_BATCH || typeof read !== 'boolean'
+    || items.some((item) => !NOTICE.test(item?.id) || !DIGEST.test(item?.fingerprint))) throw new Error('inbox-request-invalid');
+  const current = new Map(derive(root, model, decisions, autoImport).notices.map((notice) => [notice.id, notice]));
+  for (const { id, fingerprint } of items) {
+    const notice = current.get(id);
+    if (!notice) throw new Error('not-found');
+    if (notice.fingerprint !== fingerprint) throw new Error('inbox-notice-stale');
+  }
   const { marks, issue } = readMarks(root);
   if (issue) failState();
-  if (read) marks.set(id, { id, fingerprint, read: true, changed_at: new Date().toISOString() });
-  else marks.delete(id);
+  const changedAt = new Date().toISOString();
+  for (const { id, fingerprint } of items) {
+    if (read) marks.set(id, { id, fingerprint, read: true, changed_at: changedAt });
+    else marks.delete(id);
+  }
   writeMarks(root, marks);
-  return { id, fingerprint, read };
+  return { items: items.map(({ id, fingerprint }) => ({ id, fingerprint, read })), read };
 }

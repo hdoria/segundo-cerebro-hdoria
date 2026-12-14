@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 const VAULT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const COMMAND_RE = /^[a-z0-9-]+$/;
 const ALLOWED = new Set([
-  'activate', 'concierge-run', 'commission-system', 'community', 'community-mcp-config', 'compatibility-diagnostic',
+  'activate', 'calendar', 'concierge-run', 'commission-system', 'community', 'community-mcp-config', 'compatibility-diagnostic',
   'console', 'discover-context', 'entity', 'eval-calls', 'generate-operating-brief',
   'install-system', 'installation-compatibility', 'migrate-remove-inevita', 'motor-path', 'ping', 'register-source',
   'render-map', 'routine-runtime', 'runtime-access', 'runtime-secret', 'source-contract', 'stage-community-release',

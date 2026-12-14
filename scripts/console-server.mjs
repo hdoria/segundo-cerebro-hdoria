@@ -22,9 +22,14 @@ import { buildCommunityCatalogReadModel } from './lib/community-catalog-read-mod
 import { latestRunRecords, layout } from './lib/system-protocol.mjs';
 import { vaultToday } from './lib/vault-today.mjs';
 import { localDate, noteTasks, toggleNoteTask } from './lib/note-tasks.mjs';
+import { calendarSecretProvider, createCalendarCache, readCalendars, writeCalendars } from './lib/calendar-feed.mjs';
+import {
+  createGoogleAuthFlows, exchangeGoogleCode, googleClient, revokeGoogleToken,
+  GOOGLE_CALENDAR_LABEL, GOOGLE_CALENDAR_REF, GOOGLE_CALLBACK_PATH,
+} from './lib/google-calendar.mjs';
 import { listLocalFiles, readLocalFile, saveLocalFile, resolveLocalFileLink, recoverLocalNoteEdits, listLocalFileBacklinks, listLocalNoteAttachments, readLocalNoteAttachment } from './lib/local-file-browser.mjs';
 import { businessMetrics } from './lib/business-metrics.mjs';
-import { operationalInbox, markOperationalNoticeRead } from './lib/operational-inbox.mjs';
+import { operationalInbox, markOperationalNoticeRead, markOperationalNoticesRead } from './lib/operational-inbox.mjs';
 import { AUTO_IMPORT_CHOICES, createAutoImporter, readAutoImportSetting, readAutoImportStatus, saveAutoImportMinutes } from './lib/auto-import.mjs';
 import { isPrivateNote, knowledgeNotes, vaultMemoryLifecycle } from './lib/vault-read-model.mjs';
 import { vaultProcedures } from './lib/procedure-read-model.mjs';
@@ -44,6 +49,7 @@ import { readPrivateRoutineOutput, writeJudgmentReceipt } from './lib/judgment-p
 import { isImportedJudgment } from './lib/judgment-origin.mjs';
 import { deliveryApplicationState, previewDeliveryApplication, applyDeliveryApplication, rollbackDeliveryApplication, recoverDeliveryApplication } from './lib/delivery-application.mjs';
 import { inspectRoutinePreflight, verifyRoutinePreflight } from './lib/routine-preflight.mjs';
+import { listReviewSessions, readReviewSession, updateReviewSession } from './lib/review-session.mjs';
 import { readExperimentDetail } from './lib/experiment-protocol.mjs';
 import {
   applyDecisionCase,
@@ -1334,6 +1340,7 @@ function anatomyModel(root) {
 }
 
 const COOKIE_NAME = 'cerebro_console_session';
+const GOOGLE_FLOW_COOKIE = 'cerebro_google_flow';
 const MAX_BODY_BYTES = 32 * 1024;
 const ENGINE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const STATIC_ROOT = resolve(ENGINE_ROOT, 'console');
@@ -1405,6 +1412,10 @@ function safeReason(error) {
   const message = error instanceof Error ? error.message : String(error);
   return /^[a-z0-9-]+$/.test(message) ? message : 'request-failed';
 }
+
+// The draft or the vault moved since the owner's view: reload, do not retry blindly.
+const REVIEW_APPLICATION_CONFLICTS = ['base-changed', 'preview-stale', 'draft-changed', 'busy', 'already-applied', 'discarded', 'expired', 'recovery-conflict']
+  .map(code => `review-application-${code}`);
 
 function assertAuthenticatedPost(request, sessionToken, csrfToken) {
   if (!exactEqual(cookies(request)[COOKIE_NAME], sessionToken)) throw new Error('session-required');
@@ -1590,6 +1601,9 @@ export function createConsoleServer({
   hermesRemoteSpawn,
   sshConfigPath = resolve(homedir(), '.ssh', 'config'),
   toolsProbe = probeClaudeMcp,
+  calendarFetch = globalThis.fetch,
+  calendarSecrets,
+  calendarGoogleClient,
 } = {}) {
   const brainRoot = resolve(root || process.cwd());
   recognizeConsoleBrain(brainRoot);
@@ -1599,6 +1613,69 @@ export function createConsoleServer({
   let hermesCache = null;
   let hermesCacheAt = 0;
   const toolsCache = createToolConnectionsCache({ root: brainRoot, probe: toolsProbe, clock });
+  const calendarSecretsFor = calendarSecrets || (() => calendarSecretProvider(brainRoot));
+  const googleClientFor = calendarGoogleClient || (() => googleClient({ roots: [ENGINE_ROOT] }));
+  const calendarCache = createCalendarCache({
+    root: brainRoot,
+    secrets: calendarSecretsFor,
+    fetchImpl: calendarFetch,
+    googleClient: googleClientFor,
+    clock,
+  });
+  const googleFlows = createGoogleAuthFlows({ clock });
+  const googleStatus = () => {
+    let connected = false;
+    try { connected = readCalendars(brainRoot).some((entry) => entry.kind === 'google'); } catch { /* config ilegível já vira erro da agenda */ }
+    return { available: Boolean(googleClientFor()), vault: Boolean(calendarSecretsFor().available), connected };
+  };
+  // Volta do Google: `state` de uso único mais o nonce do cookie Lax autenticam o callback. O
+  // resultado vira só um código na URL. Token que não chega ao cofre é revogado na hora. O token
+  // anterior de uma reconexão não é revogado: no Google, revogar derruba a autorização inteira do
+  // projeto, inclusive o token novo. Ele só sai do cofre, sobrescrito.
+  const completeGoogleConnect = async (url, nonce) => {
+    let flow;
+    try { flow = googleFlows.consume(url.searchParams.get('state'), nonce); } catch { return 'google-state-invalid'; }
+    if (url.searchParams.get('error')) return 'google-cancelled';
+    const client = googleClientFor();
+    if (!client) return 'google-unconfigured';
+    let token = '';
+    try {
+      const others = readCalendars(brainRoot).filter((entry) => entry.kind !== 'google');
+      if (others.length >= 10) return 'limit';
+      token = await exchangeGoogleCode({
+        client, code: url.searchParams.get('code'), verifier: flow.verifier, redirectUri: flow.redirectUri, fetchImpl: calendarFetch,
+      });
+      const secrets = calendarSecretsFor();
+      try {
+        secrets.storeGeneratedSecret(GOOGLE_CALENDAR_REF, token);
+        writeCalendars(brainRoot, [...others, { label: GOOGLE_CALENDAR_LABEL, kind: 'google', credential_ref: GOOGLE_CALENDAR_REF }]);
+      } catch {
+        await revokeGoogleToken({ token, fetchImpl: calendarFetch });
+        try { if (secrets.getSecret(GOOGLE_CALENDAR_REF) === token) secrets.deleteSecret(GOOGLE_CALENDAR_REF); } catch { /* nada gravado */ }
+        return 'google-vault-failed';
+      }
+      calendarCache.invalidate();
+      return 'google-connected';
+    } catch (error) {
+      const message = error?.message || '';
+      return /^calendar-[a-z-]+$/.test(message) ? message.slice('calendar-'.length) : 'google-failed';
+    }
+  };
+  // Desconectar sempre tira a entrada, mesmo se o cofre falhar ao apagar; a resposta diz o que deu certo.
+  const disconnectGoogle = async () => {
+    const secrets = calendarSecretsFor();
+    let token = '';
+    try { token = secrets.getSecret(GOOGLE_CALENDAR_REF); } catch { /* sem token guardado, nada a revogar */ }
+    const revoked = await revokeGoogleToken({ token, fetchImpl: calendarFetch });
+    let deleted = !token;
+    try {
+      if (token) { secrets.deleteSecret(GOOGLE_CALENDAR_REF); deleted = true; }
+    } catch { /* o resultado vai na resposta */ } finally {
+      writeCalendars(brainRoot, readCalendars(brainRoot).filter((entry) => entry.kind !== 'google'));
+      calendarCache.invalidate();
+    }
+    return { status: 'disconnected', revoked, deleted };
+  };
   const hermesActivation = createHermesActivationController({
     root: brainRoot,
     hermesRunner,
@@ -1663,7 +1740,7 @@ export function createConsoleServer({
         send(response, 421, { reason_code: 'host-not-allowed' });
         return;
       }
-      if (request.method === 'GET' && (url.pathname === '/' || url.pathname === '/rotinas')) {
+      if (request.method === 'GET' && (url.pathname === '/' || url.pathname === '/rotinas' || url.pathname === '/revisao')) {
         sendStatic(response, 'index.html', 'text/html; charset=utf-8', { 'Set-Cookie': sessionCookie });
         return;
       }
@@ -1673,6 +1750,10 @@ export function createConsoleServer({
       }
       if (request.method === 'GET' && url.pathname === '/library.bundle.js') {
         sendStatic(response, 'library.bundle.js', 'text/javascript; charset=utf-8');
+        return;
+      }
+      if (request.method === 'GET' && url.pathname === '/review-session.bundle.js') {
+        sendStatic(response, 'review-session.bundle.js', 'text/javascript; charset=utf-8');
         return;
       }
       if (request.method === 'GET' && url.pathname === '/note-workspace.bundle.js') {
@@ -1807,7 +1888,48 @@ export function createConsoleServer({
       }
       if (request.method === 'GET' && url.pathname === '/api/vault-today') {
         if (!exactEqual(cookies(request)[COOKIE_NAME], sessionToken)) throw new Error('session-required');
-        send(response, 200, vaultToday(brainRoot, vaultConfig(brainRoot)));
+        send(response, 200, vaultToday(brainRoot, vaultConfig(brainRoot), { now: clock() }));
+        return;
+      }
+      if (request.method === 'GET' && url.pathname === '/api/calendar') {
+        if (!exactEqual(cookies(request)[COOKIE_NAME], sessionToken)) throw new Error('session-required');
+        send(response, 200, { ...await calendarCache.get({ refresh: url.searchParams.get('refresh') === '1' }), google: googleStatus() });
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/api/calendar/google/start') {
+        if (!originAllowed(request)) throw new Error('origin-not-allowed');
+        assertAuthenticatedPost(request, sessionToken, csrfToken);
+        const payload = await body(request);
+        assertMutation(request, sessionToken, csrfToken, payload);
+        const client = googleClientFor();
+        if (!client) throw new Error('calendar-google-unconfigured');
+        if (!calendarSecretsFor().available) throw new Error('calendar-google-vault-unavailable');
+        if (readCalendars(brainRoot).filter((entry) => entry.kind !== 'google').length >= 10) throw new Error('calendar-limit');
+        // Volta para o mesmo host que o navegador usa (127.0.0.1, localhost ou [::1], já filtrado por
+        // hostAllowed), senão o cookie do fluxo não acompanha. A porta é a real do servidor.
+        const host = String(request.headers.host || '');
+        const hostname = host.startsWith('[') ? host.slice(0, host.indexOf(']') + 1) : host.split(':', 1)[0];
+        const redirectUri = `http://${hostname}:${server.address().port}${GOOGLE_CALLBACK_PATH}`;
+        const { auth_url: authUrl, nonce } = googleFlows.begin({ client, redirectUri });
+        send(response, 200, { auth_url: authUrl }, {
+          'Set-Cookie': `${GOOGLE_FLOW_COOKIE}=${nonce}; HttpOnly; SameSite=Lax; Path=${GOOGLE_CALLBACK_PATH}; Max-Age=600`,
+        });
+        return;
+      }
+      if (request.method === 'GET' && url.pathname === GOOGLE_CALLBACK_PATH) {
+        const result = await completeGoogleConnect(url, cookies(request)[GOOGLE_FLOW_COOKIE]);
+        send(response, 303, '', {
+          Location: `/?agenda=${result}`,
+          'Set-Cookie': `${GOOGLE_FLOW_COOKIE}=; HttpOnly; SameSite=Lax; Path=${GOOGLE_CALLBACK_PATH}; Max-Age=0`,
+        });
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/api/calendar/google/disconnect') {
+        if (!originAllowed(request)) throw new Error('origin-not-allowed');
+        assertAuthenticatedPost(request, sessionToken, csrfToken);
+        const payload = await body(request);
+        assertMutation(request, sessionToken, csrfToken, payload);
+        send(response, 200, await disconnectGoogle());
         return;
       }
       if (request.method === 'GET' && url.pathname === '/api/tasks') {
@@ -1928,10 +2050,10 @@ export function createConsoleServer({
       if (request.method === 'POST' && url.pathname === '/api/operational-inbox/read') {
         assertAuthenticatedPost(request, sessionToken, csrfToken);
         const payload = await body(request);
-        send(response, 200, markOperationalNoticeRead(brainRoot, {
-          ...operationalInboxInputs(brainRoot, clock()),
-          id: payload.id, fingerprint: payload.fingerprint, read: payload.read,
-        }));
+        const inputs = operationalInboxInputs(brainRoot, clock());
+        send(response, 200, Array.isArray(payload.items)
+          ? markOperationalNoticesRead(brainRoot, { ...inputs, items: payload.items, read: payload.read })
+          : markOperationalNoticeRead(brainRoot, { ...inputs, id: payload.id, fingerprint: payload.fingerprint, read: payload.read }));
         return;
       }
       if (request.method === 'GET' && url.pathname === '/api/local-files') {
@@ -2120,6 +2242,26 @@ export function createConsoleServer({
         });
         return;
       }
+      if (request.method === 'GET' && url.pathname === '/api/review-drafts') {
+        if (!exactEqual(cookies(request)[COOKIE_NAME], sessionToken)) throw new Error('session-required');
+        send(response, 200, listReviewSessions(brainRoot, { now: clock() }));
+        return;
+      }
+      const reviewRoute = url.pathname.match(/^\/api\/review-drafts\/([a-z0-9][a-z0-9-]{0,63})(\/session)?$/);
+      if (reviewRoute && request.method === 'GET' && !reviewRoute[2]) {
+        if (!exactEqual(cookies(request)[COOKIE_NAME], sessionToken)) throw new Error('session-required');
+        const key = { routine_id: reviewRoute[1], window: { start: url.searchParams.get('start'), end: url.searchParams.get('end') } };
+        send(response, 200, readReviewSession(brainRoot, key, { now: clock() }));
+        return;
+      }
+      if (reviewRoute && request.method === 'POST' && reviewRoute[2]) {
+        if (!originAllowed(request)) throw new Error('origin-not-allowed');
+        const payload = await body(request);
+        assertMutation(request, sessionToken, csrfToken, payload);
+        const key = { routine_id: reviewRoute[1], window: { start: payload.start, end: payload.end } };
+        send(response, 200, updateReviewSession(brainRoot, key, { expectedSha256: payload.expected_sha256, action: payload.action }, { now: clock() }));
+        return;
+      }
       const applicationRoute = url.pathname.match(/^\/api\/runs\/([A-Za-z0-9][A-Za-z0-9_-]{0,127})\/application(?:\/(preview|apply|rollback|recover))?$/);
       if (applicationRoute && request.method === 'GET' && !applicationRoute[2]) {
         if (!exactEqual(cookies(request)[COOKIE_NAME], sessionToken)) throw new Error('session-required');
@@ -2272,6 +2414,8 @@ export function createConsoleServer({
             status: result.status,
             receipt_ref: result.receipt_ref,
             reason_code: result.receipt.reason_code,
+            ...(Array.isArray(result.review_errors) && result.review_errors.length
+              ? { review_errors: result.review_errors.slice(0, 10).map(String) } : {}),
           });
           return;
         }
@@ -2294,7 +2438,7 @@ export function createConsoleServer({
     } catch (error) {
       const reasonCode = safeReason(error);
       const status = reasonCode === 'session-required' || reasonCode === 'csrf-invalid' || reasonCode === 'origin-not-allowed' ? 403
-        : reasonCode === 'not-found' ? 404 : ['inbox-notice-stale', 'task-stale', 'task-line-changed', 'auto-import-interval-locked', 'local-note-conflict', 'local-note-busy', 'hermes-target-remote', 'hermes-target-local', 'hermes-action-running'].includes(reasonCode) ? 409
+        : reasonCode === 'not-found' ? 404 : ['inbox-notice-stale', 'task-stale', 'task-line-changed', 'auto-import-interval-locked', 'local-note-conflict', 'local-note-busy', 'hermes-target-remote', 'hermes-target-local', 'hermes-action-running', 'review-draft-changed', 'review-draft-expired', 'review-draft-final', ...REVIEW_APPLICATION_CONFLICTS].includes(reasonCode) ? 409
           : reasonCode === 'inbox-read-state-unavailable' || ['tools-probe-failed', 'hermes-remote-failed'].includes(reasonCode) ? 503 : 400;
       send(response, status, { reason_code: reasonCode });
     }

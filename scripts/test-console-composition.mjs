@@ -9,7 +9,7 @@ const section = (start, end) => source.slice(source.indexOf(start), source.index
 // of the desktop for an empty column while shrinking the remaining work.
 const state = { model: { today: { needs_attention: [], ready_to_work: [], active: [] }, routines: [] } };
 const renderToday = runInNewContext(`${section('function renderToday()', 'function canvasRefOptions(')}\nrenderToday`, {
-  state, visibleJudgments: () => [], inActiveOperatingArea: () => true,
+  state, visibleJudgments: () => [], inActiveOperatingArea: () => true, agendaPanel: () => '', reviewWaitingPanel: () => '',
   empty: (title, body) => `<p>${title}: ${body}</p>`,
 });
 for (const decisions of [undefined, { available: false }]) {

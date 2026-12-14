@@ -42,6 +42,13 @@ conteúdo bruto.
   da evidência humana de pausa antes do cutover; nunca carrega o payload da agenda antiga.
 - `judgment-receipt.schema.json`: evento privado e imutável que liga o julgamento humano ao run,
   sem copiar output ou executar a intenção de ação.
+- `review-draft.schema.json`: o Rascunho de revisão, proposta privada de runtime que uma Rotina
+  com gate humano prepara. Carrega as notas lidas com hash, as mudanças propostas com motivo e
+  evidência, as perguntas ao dono e as respostas dele. Nunca é nota do vault e nada dele chega ao
+  vault antes da confirmação.
+- `review-application-receipt.schema.json`: recibo privado da decisão final sobre um Rascunho de
+  revisão, aplicado ou descartado. Guarda quem decidiu, o que foi aceito e recusado, as respostas
+  por id (texto livre só como hash) e o hash final de cada arquivo gravado.
 - `decision-case-receipt.schema.json`: evento privado e imutável do martelo humano que escreveu
   — ou reverteu — uma decisão na fonte canônica. Carrega autoria humana, evidência com
   proveniência (`observed` · `declared` · `inferred`), o digest do plano que a pessoa confirmou
@@ -195,6 +202,8 @@ O plano sempre preserva o que já é canônico e mantém migração em
 | Routine Run Receipt | V1 privado | — |
 | Routine Migration Readback | V1 privado | — |
 | Judgment Receipt | V1 privado | — |
+| Review Draft | V1 privado | ainda não existe |
+| Review Application Receipt | V1 privado | ainda não existe |
 | Decision Case Receipt | V1 privado | — |
 | Correction Run Receipt | V1 privado | — |
 | Learning Candidate | V1 privado | — |
@@ -209,6 +218,265 @@ Os hashes dos schemas V1 são travados pelo harness para impedir alteração aci
 
 - `system-contract-v1`: `21121ad06dbc219030972b990fdbd83307e7d42d052abc50bd7861a553de423a`
 - `run-record-v1`: `14562c240d6049b7066a2979cacfde06e91c90beddc2fef30f80c6049fe8ff80`
+
+## Rascunho de revisão V1
+
+O Rascunho de revisão é o objeto único entre as duas fases de uma Rotina com gate humano
+(ADR 0001 e ADR 0003). A fase de preparar escreve o Rascunho, a sessão do Console lê e grava as
+respostas nele, e a aplicação o consome. A proposta semanal do `/reindex` usa o mesmo formato.
+
+Ele vive em `.cerebro/runtime/review-drafts/<routine_id>/<janela>.json` (chave `reviewDrafts` do
+layout), sempre dentro do runtime privado que o manifesto de privacidade mantém fora do Git. Há
+um arquivo por Rotina e janela: preparar de novo substitui o Rascunho anterior ainda não aplicado.
+O validador e as regras moram em `scripts/lib/review-draft.mjs`.
+
+| Campo | Conteúdo |
+|---|---|
+| `origin` | `routine_id`, `routine_version`, `run_id`, `system_id`, `system_version`, `window` (`start`, `end`), `prepared_at`, `expires_at` |
+| `base` | `{ path, sha256 }` de cada nota lida; `sha256: null` registra que o arquivo não existia |
+| `summary` | `{ id, label, value, evidence }` do passo de resumo, só leitura |
+| `delivery` | `change_id` da mudança `create` ou `edit` que grava a nota entregue |
+| `changes` | `{ id, kind, target, reason, evidence }` mais os campos do tipo |
+| `questions` | `{ id, source, kind, text, evidence }` mais os campos do tipo |
+| `answers` | por `question_id`: `option_id`, `items` (item para opção), `text` e `answered_at` |
+| `rejected_changes` | mudanças que o dono recusou na revisão final |
+| `state` | `prepared`, `in_review`, `applied`, `discarded` ou `expired` |
+
+Tipos de mudança:
+
+- `create`: `after` é a nota inteira. O alvo está na `base` com `sha256: null`.
+- `edit`: `before` é um trecho exato que aparece uma única vez no alvo e `after` o substitui. Edits
+  no mesmo alvo aplicam na ordem da lista.
+- `move`: `destination` está na `base` com `sha256: null`.
+- `mark`: define a propriedade escalar `property` do frontmatter de `before` (ou `null`, ausente)
+  para `after`.
+
+Todo alvo e destino precisa estar na `base`. Caminho absoluto, com `..`, barra invertida, segmento
+oculto (`.cerebro`, `.git`) ou privado (`private`, `privado`) é recusado; contra a raiz, symlink e
+hardlink em qualquer componente também. Nota com acento é aceita em NFC. Um alvo com `create` ou
+`move` recebe uma mudança só.
+
+Evidência é `{ kind, ref, excerpt? }`: `note` e `task` apontam para um caminho do vault com
+`#âncora` opcional; `event` aponta para o uid do evento. Evidência sem `ref` é recusada. Toda
+mudança e todo item do resumo têm ao menos uma evidência.
+
+Tipos de pergunta:
+
+- `choice`: `options` (2 a 6) com `effect: { accept, reject }` e `allow_free_text`.
+- `items`: uma linha por alvo em `items`, cada uma com as próprias `options`.
+- `text`: o dono escreve; `fills: { change_id, slot_id }` aponta para o marcador
+  `<!-- cerebro:slot:<slot_id> -->`, que aparece uma única vez no `after` daquela mudança e é
+  trocado pela resposta. `default` traz o rascunho do agente para editar.
+
+Regras das perguntas:
+
+- Toda pergunta de `eval.human_questions` do System Contract aparece com `source: contract` e o
+  texto idêntico. Pergunta ausente ou inventada como do contrato é erro.
+- Perguntas do agente vêm depois das do contrato, trazem ao menos uma evidência e respeitam o
+  limite configurável (padrão 3). Elas só aceitam ou recusam mudanças já propostas, nunca criam
+  mudança nova.
+- Todas as opções de uma pergunta (ou de um item) governam o mesmo conjunto de mudanças, e uma
+  mudança é governada por no máximo uma pergunta. Assim qualquer resposta decide todas elas.
+- Texto livre numa `choice` ou `items` fica registrado, sem efeito nas mudanças. A pergunta só conta
+  como respondida quando uma opção é escolhida; texto livre sozinho deixa a pergunta pendente.
+
+Mudança sem pergunta começa aceita. Mudança governada fica pendente até a resposta e depois segue
+o efeito da opção escolhida. A recusa na revisão final vence as duas.
+
+A ordem da sessão vem do Rascunho: resumo (quando houver), as perguntas na ordem da lista e a
+revisão final. Não existe lista de passos separada.
+
+Transições de estado:
+
+| De | Para |
+|---|---|
+| `prepared` | `in_review`, `discarded`, `expired` |
+| `in_review` | `applied`, `discarded`, `expired` |
+| `expired` | `discarded` |
+| `applied` | nenhuma, estado final |
+| `discarded` | nenhuma, estado final |
+
+Depois de `expires_at`, um Rascunho `prepared` ou `in_review` conta como vencido: continua legível,
+não aceita resposta nova e não aplica. `applied` exige todas as perguntas respondidas. Um Rascunho
+`prepared` ainda não tem resposta nem recusa. O conteúdo preparado (tudo menos `state`, `answers` e
+`rejected_changes`) é imutável. Gravar exige o hash lido por último, para uma aba velha não apagar
+um preparo novo, e regravar o mesmo conteúdo não escreve de novo. Uma janela já aplicada não
+aceita outro Rascunho.
+
+Hash divergente em qualquer nota da `base` bloqueia a aplicação. `reviewDraftBaseDrift` compara a
+`base` com o vault e aponta cada nota que mudou desde o preparo.
+
+### Preparo pela Rotina
+
+Uma Rotina com `permission_mode: workspace-write` cujo Sistema declara `result.human_gate` ou
+`eval.human_questions` roda a fase de preparar (`scripts/lib/review-preparation.mjs`) em vez de
+escrever no vault. Todo System Contract válido declara os dois campos, então o gate sozinho não
+separa as Rotinas: o que o preparo substitui é a escrita no vault sem ninguém olhando. Rotina
+`read-only` continua com uma fase só, porque a entrega dela já vai para um arquivo privado e para
+a fila de julgamento. Rotina sem System Contract também. System Contract que existe mas não valida
+nega a execução `workspace-write` com `review-system-contract-invalid` antes de chamar o modelo.
+
+No preparo, `run` manual e `tick` agendado fazem o mesmo caminho:
+
+1. O executor roda somente leitura, mesmo que a Rotina declare `workspace-write`: Claude Code em
+   plan mode com `Read`, `Glob` e `Grep`, Codex com `-s read-only`.
+2. O motor acrescenta ao fim do prompt canônico uma instrução fixa, a mesma para todo Sistema, com
+   as perguntas do contrato. O prompt do Sistema não precisa conhecer o formato.
+3. O modelo responde só com um objeto JSON com as chaves `read`, `summary`, `changes`, `delivery` e
+   `questions`. Uma cerca de código em volta é aceita, texto solto não.
+4. Sob a mesma trava por chave que a aplicação usa, e depois da recuperação dela, o motor monta o
+   Rascunho (`buildReviewDraft`). Assim a `base` mede o vault que a recuperação deixou, e um preparo
+   novo nunca cai entre o ponto de commit de uma aplicação e o recibo dela. Origem, `draft_id`, `state: prepared`, respostas
+   vazias e `base` são dele: a `base` tem o hash que o motor calcula de cada caminho em `read`, de
+   cada alvo e de cada destino de `move`.
+5. Pergunta do contrato que o modelo não enviou vira pergunta `text` com `source: contract`. O
+   motor acrescenta ao `after` da mudança de entrega uma seção `## Respostas do dono` com o texto
+   da pergunta e o marcador do slot, e a resposta do dono preenche esse slot.
+6. O Rascunho é gravado com `writeReviewDraft`, e o Routine Run Receipt aponta para ele em
+   `output_ref` (`.cerebro/runtime/review-drafts/...`), sem copiar conteúdo.
+
+A janela vem da agenda. A execução agendada cobre do slot anterior ao slot que a disparou e vence
+no próximo slot. A manual pertence ao último slot, então substitui o Rascunho dessa janela. Rotina
+sem agenda cobre o dia UTC.
+
+Resposta que não forma um Rascunho válido não é consertada: a execução falha e nada é gravado.
+
+| `reason_code` | Quando |
+|---|---|
+| `review-draft-prepared` | Rascunho gravado (`completed`) |
+| `review-draft-payload-not-json` | a resposta não é um objeto JSON |
+| `review-draft-payload-invalid` | faltam ou sobram chaves, ou os tipos estão errados |
+| `review-draft-path-invalid`, `review-draft-symlink-blocked`, ... | um caminho da `base` não pode ser lido com segurança |
+| `review-draft-invalid` | o Rascunho montado não passa no validador |
+| `review-draft-stale`, `review-draft-already-applied` | a gravação perde para um preparo mais novo ou para uma janela aplicada |
+| `review-window-already-applied` | a janela já foi aplicada; nega antes de chamar o modelo |
+| `review-draft-recovery-conflict` | o Rascunho da janela tem um conflito de recuperação que a vista dele ainda não mostrou; ele não é substituído |
+| `review-draft-write-failed` | a gravação falhou por outro motivo, como a trava ocupada por uma aplicação em andamento |
+| `review-system-contract-invalid` | System Contract existe e não valida |
+| `review-window-invalid` | a agenda não fecha uma janela |
+
+O comando `run` mostra os erros do validador em `review_errors`. Eles não entram no recibo nem no
+trace.
+
+### Aplicação pela confirmação
+
+A confirmação do dono é a única escrita no vault de uma Rotina com gate humano
+(`scripts/lib/review-application.mjs`). São três chamadas, todas com a chave do Rascunho
+(`{ routine_id, window }`). Aplicar e descartar levam também o ator em `approved_by`:
+
+1. `previewReviewApplication` devolve o plano por arquivo (`path`, `operation`, `changes` com motivo,
+   hash antes e depois, texto antes e depois) e um `plan_digest`. Não escreve nada. O digest liga a
+   prévia ao hash do Rascunho lido e ao hash antes e depois de cada arquivo, então o mesmo Rascunho
+   sobre o mesmo vault dá o mesmo digest. Se uma aplicação anterior caiu no meio, a prévia primeiro
+   reconcilia o diário dela.
+2. `applyReviewApplication` refaz todas as conferências, compara o `plan_digest` e aplica.
+3. `discardReviewDraft` leva o Rascunho a `discarded` e grava recibo. Nada vai ao vault.
+
+O plano só existe para um Rascunho `in_review`, sem pergunta pendente e com toda nota da `base`
+igual ao preparo. Ele aplica só as mudanças aceitas, com os slots preenchidos: `edit` exige o
+`before` exatamente uma vez no texto atual, e edits no mesmo alvo aplicam na ordem da lista; `mark`
+exige que a propriedade do frontmatter tenha hoje o valor `before` e só edita uma linha escalar de
+primeiro nível, sem comentário no fim (linha com comentário é `mark-unsupported`). Valor que o YAML
+leria como número, data, booleano ou nulo, ou com espaço nas pontas, é gravado entre aspas, salvo
+quando o valor de antes já era um número, booleano (`true`, `false`) ou data (`AAAA-MM-DD`) sem aspas
+e `after` é do mesmo tipo, na forma que toda versão do YAML lê igual: aí ele continua sem aspas e
+mantém o tipo. A releitura confere que a linha volta exatamente como `after`, com o tipo esperado; `move` grava o destino com os mesmos bytes e apaga a origem por último. Nota antes
+ou depois com marca de privacidade (`publicMarkdownParts`) ou com cara de segredo é recusada.
+
+Uma Rotina só grava nota Markdown comum do dono. Alvo ou destino aceito que não termina em `.md`, que
+é `AGENTS.md`, `CLAUDE.md` ou `GEMINI.md` (projetados pelo motor) em qualquer pasta, que fica em
+`sistema/` na raiz do vault ou na raiz de conhecimento do `layout.json` (notas canônicas que
+compilam os contratos), que antes ou depois da mudança tem um `type` que o compilador de contratos
+seleciona (`System`, `Routine` ou `DataSource`, comparado como o compilador compara) em qualquer
+pasta, inclusive origem de `move` e `mark` da própria propriedade `type`, numa pasta que o navegador de notas esconde
+(`node_modules`, `dist`, `build`, `vendor` e afins) ou com nome de credencial é recusado com
+`review-application-target-not-allowed`, seja qual for o grant. `.cerebro/` e pastas ocultas ou
+privadas nem chegam a ser caminho válido.
+
+O grant de escrita no vault é o da Rotina: ela precisa estar `approved`, ser `workspace-write`, ter
+a versão e o Sistema do Rascunho, e todo alvo e destino aceito precisa ficar dentro do
+`workspace_path` do executor. As `access_requests` governam Fontes externas, que um Rascunho nunca
+toca. Mudança recusada fora do grant não bloqueia.
+
+A aplicação é atômica por Rascunho. Antes do primeiro arquivo, o motor publica em
+`.cerebro/runtime/review-applications/<routine_id>/<janela>/` um diário com o plano e uma cópia
+exata de cada arquivo que já existia. Cada arquivo é gravado por arquivo temporário e rename, com o
+hash conferido na hora, e o diário marca cada arquivo terminado. Pasta e nota novas no vault saem
+com o modo que a umask dá a qualquer pasta ou nota do dono (0755 e 0644 na umask padrão), nota
+alterada mantém o modo que tinha e o destino de `move` herda o da origem; só o que fica em
+`.cerebro/runtime/` é privado (0700 e 0600). Falha no meio restaura os arquivos
+que estão no hash de depois e remove as pastas que a aplicação criou. O ponto de commit é o Rascunho
+passar a `applied` (gravado com o hash lido). Depois dele, o motor grava o recibo e apaga o diário.
+Se o processo cair, a próxima chamada desfaz o que não chegou ao commit e só completa o recibo do que
+chegou. Isso vale para toda chamada com a chave, em qualquer estado do Rascunho: além das três acima e
+do preparo, a vista da sessão passa por `reconcileReviewApplication` antes de ler estado ou recibo, e
+a lista do Hoje faz o mesmo para todo Rascunho que o dono não pode mais mudar (`applied`,
+`discarded`, vencido ou ilegível). Um Rascunho `applied` sem recibo ou um que venceu com o vault pela
+metade se resolve quando o dono abre o Console. Um Rascunho aberto é reconciliado quando a própria
+vista abre. Arquivo que não está nem no hash de antes nem no de depois foi editado pelo dono e fica
+como ele deixou: se a aplicação nunca o gravou, isso não é conflito; se gravou e o dono editou
+depois, a recuperação desfaz o resto, apaga o diário e grava ao lado dele `<janela>.conflict.json`,
+privado, com o `draft_id`, o `reason_code` e os `paths`, nunca conteúdo de nota. Seja qual for a
+chamada que rodou a recuperação (a vista, a lista do Hoje ou um preparo novo), a vista desse
+Rascunho mostra `blocked` com `review-application-recovery-conflict` e `paths` em todo estado que
+não seja `applied` ou `discarded`, inclusive vencido, e a prévia e a confirmação recusam com o mesmo
+código. O registro sai quando o dono descarta o Rascunho ou quando um preparo novo o substitui. O
+preparo só substitui depois que a vista do Rascunho mostrou o conflito; antes disso falha com
+`review-draft-recovery-conflict` e o Rascunho fica onde está.
+
+Fica uma janela residual por arquivo: entre a última conferência de hash e identidade e o rename que
+o substitui (ou o unlink que o apaga) há o intervalo de uma chamada de sistema, e uma gravação do
+editor que caia exatamente aí é substituída. O editor de notas do Console fecha essa janela movendo a
+nota para o lado e comparando antes de publicar. Aqui isso não foi adotado: cada arquivo ganharia um
+estado intermediário, com a nota fora do lugar, que o diário teria de registrar antes e a
+recuperação teria de reconciliar depois de uma queda, para atualização, apagamento e destino de
+`move`. O ganho seria esse intervalo, já cercado pela conferência da `base`, pelo `plan_digest` e
+pela conferência logo antes do rename.
+
+Duas lacunas menores ficam documentadas e não tratadas. Uma queda entre o rename de um arquivo e a
+marca de terminado no diário faz a recuperação tratá-lo como não gravado: se o dono o editar antes
+da recuperação, a edição fica como está, mas não entra no conflito. E o conflito apaga o diário com
+a cópia exata de antes de cada arquivo, então o texto anterior à aplicação de uma nota em conflito
+volta pelo Git do vault, não pelo motor.
+
+Confirmar de novo um Rascunho `applied` não aplica nada e devolve o recibo existente
+(`status: already-applied`), seja qual for o digest. Rascunho `discarded` nunca aplica. Descartar de
+novo devolve o mesmo recibo.
+
+O recibo (`review-application-receipt.schema.json`) vive em
+`.cerebro/runtime/receipts/review-applications/<draft_id>.json` e é gravado uma vez só. Ele guarda
+`outcome` (`applied` ou `discarded`), quem decidiu e quando, o `draft_sha256` do Rascunho no estado
+final, a `origin`, o `plan_digest`, as mudanças aceitas e recusadas, as respostas por id de pergunta
+(`option_id`, `items` e `text_sha256`, o hash do texto livre, nunca o texto) e, por arquivo, a
+operação e o hash antes e depois.
+
+No Console, a vista da sessão traz `application`: `incomplete` (falta resposta), `ready` com o
+`plan_digest` e os arquivos, `blocked` com o `reason_code` e a lista `changed` (deriva), `paths` ou
+`change_id`, ou `applied` e `discarded` com o recibo. A decisão vai pelo mesmo POST das respostas,
+com sessão, CSRF, origem, `confirm` e `expected_sha256`: `{ type: 'apply', approved_by, plan_digest }`
+ou `{ type: 'discard', approved_by }`. Com deriva, o Console oferece preparar de novo pela execução
+manual da Rotina.
+
+A aplicação não faz commit no Git do vault. O dono revisa o diff no Git dele e faz o commit quando
+quiser, como faz com qualquer edição manual. O recibo e o hash final de cada arquivo bastam para
+ligar o commit à decisão.
+
+| `reason_code` | Quando |
+|---|---|
+| `review-application-not-in-review`, `-expired`, `-discarded`, `-already-applied` | estado do Rascunho não permite o plano |
+| `review-application-answers-pending` | falta resposta; `questions` lista as perguntas |
+| `review-application-base-changed` | nota da `base` mudou; `changed` lista os caminhos e o Console oferece preparar de novo |
+| `review-application-target-not-allowed` | alvo ou destino aceito não é nota Markdown comum do dono; `paths` lista os caminhos |
+| `review-application-target-outside-grant` | alvo aceito fora do workspace da Rotina; `paths` lista os caminhos |
+| `review-application-grant-denied`, `-routine-changed` | Rotina não aprovada, sem escrita, com executor divergente ou em outra versão |
+| `review-application-edit-mismatch`, `-mark-mismatch`, `-mark-unsupported` | o texto atual não comporta a mudança; `change_id` diz qual |
+| `review-application-content-private`, `-content-secret`, `-file-too-large` | conteúdo antes ou depois não pode ser gravado |
+| `review-application-preview-stale` | o digest não corresponde mais ao Rascunho e ao vault |
+| `review-application-persistence-failed` | a escrita falhou e tudo foi restaurado |
+| `review-application-recovery-conflict` | a recuperação desfez o que pôde e manteve notas que o dono editou depois da gravação; `paths` lista quais, até o Rascunho ser descartado ou substituído |
+| `review-application-recovery-required` | o diário não pôde ser desfeito nem concluído por erro de disco; a próxima chamada tenta de novo |
+| `review-application-busy` | outra aplicação do mesmo Rascunho está em andamento |
+| `review-application-draft-missing`, `-draft-invalid`, `-draft-changed`, `-key-invalid`, `-actor-invalid` | entrada ou Rascunho inválido |
 
 ## Níveis de garantia
 

@@ -5,14 +5,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { basename, dirname, isAbsolute, relative, resolve, sep, win32 } from 'node:path';
 import { parseFrontmatter } from './vault-today.mjs';
 import { publicMarkdownParts } from './note-visibility.mjs';
+import { BLOCKED_DIRS, CREDENTIAL_NAME } from './safe-local-files.mjs';
 import { createLocalNoteRelations, contentSearchMatch } from './local-note-relations.mjs';
 
 const MAX_BYTES = 512 * 1024;
 const MAX_ENTRIES = 10_000;
 const MAX_SCAN_BYTES = 64 * 1024 * 1024;
 const MAX_DEPTH = 32;
-const BLOCKED_DIRS = new Set(['privado', 'private', 'node_modules', 'build', 'dist', 'vendor', '__pycache__']);
-const CREDENTIAL_NAME = /(?:^|[-_. ])(?:credentials?|secrets?|tokens?|passwords?|passwd|id_rsa|id_ed25519|private[-_]key|api[-_]key|install-credential|acesso-email)(?:[-_. ]|$)/i;
 const fail = () => { throw new Error('not-found'); };
 const slash = (value) => value.split(sep).join('/');
 const within = (base, target) => target === base || target.startsWith(`${base}${sep}`);

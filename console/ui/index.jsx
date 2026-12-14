@@ -151,7 +151,8 @@ function applyTheme() {
   window.dispatchEvent(new CustomEvent('cerebro:theme-change',{detail:{theme:resolved,preference:theme}}));
 }
 export function setTheme(value) {theme=normalizeTheme(value);try{localStorage.setItem('cb-theme',theme);}catch{}applyTheme();}
-function ThemeControl(){return <label className="ds-theme-control"><span>Tema</span><NativeSelect aria-label="Tema" defaultValue={theme} onChange={event=>setTheme(event.target.value)}><NativeSelectOption value="system">Sistema</NativeSelectOption><NativeSelectOption value="light">Claro</NativeSelectOption><NativeSelectOption value="dark">Escuro</NativeSelectOption></NativeSelect></label>;}
+const THEME_CYCLE={system:{next:'light',label:'Sistema',icon:'ph-monitor'},light:{next:'dark',label:'Claro',icon:'ph-sun'},dark:{next:'system',label:'Escuro',icon:'ph-moon'}};
+function ThemeControl(){const [current,setCurrent]=React.useState(theme);const step=THEME_CYCLE[current]||THEME_CYCLE.system;const label=`Tema: ${step.label}. Trocar para ${THEME_CYCLE[step.next].label}`;return <button type="button" className="icon-button" aria-label={label} title={label} onClick={()=>{setTheme(step.next);setCurrent(theme);}}><svg className="ph-icon" aria-hidden="true"><use href={`#${step.icon}`}/></svg></button>;}
 export function hydrateShell() {
   media=window.matchMedia('(prefers-color-scheme: dark)'); try{theme=normalizeTheme(localStorage.getItem('cb-theme'));}catch{}
   media.addEventListener('change',()=>{if(theme==='system')applyTheme();}); applyTheme();

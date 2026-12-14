@@ -89,8 +89,9 @@ No Canvas, `--kind-source` usa teal; `--kind-area`, azul; `--kind-system`, viole
 `--kind-gate`, âmbar; `--kind-run`, verde. Ícone/rótulo comunicam o tipo e texto/contorno
 comunicam o estado. A leitura nunca depende somente da cor.
 
-A presença cromática deve ser perceptível também em Hoje e na navegação. Ícones coloridos
-identificam seções; a seleção recebe a mesma tinta. Resumos usam símbolo e cor do tipo de
+A presença cromática deve ser perceptível também em Hoje e na navegação. Na sidebar, o próprio
+ícone leva a cor da seção, sem ladrilho de fundo; a seleção tinge a linha inteira com a mesma
+cor. A topbar fica neutra, em `--text-3`, só com ícones soltos (busca, tema e atualizar), sem caixa nem borda, como no Métis. Resumos usam símbolo e cor do tipo de
 informação, além do valor e rótulo. Cabeçalhos de painéis repetem esse papel em ícones
 compactos. Valores zero ficam neutros; atenção exige contagem real positiva. Badges de
 sucesso, pendência e falha usam texto, ponto e fundo semântico, sem substituir o estado
@@ -175,7 +176,9 @@ transparente: a superfície CSS acompanha o tema, sem depender de fundo mutável
 
 Cantos vêm da escala `--r-*`: controles usam tipicamente `--r-sm` (6px), agrupamentos usam
 `--r` (8px), e superfícies/modais podem selecionar os passos maiores já definidos. Não inserir
-um raio isolado. Bordas vêm de `--stroke*`; ícones Lucide mantêm escala e traço coerentes.
+um raio isolado. Bordas vêm de `--stroke*`. Sidebar e topbar usam Phosphor no peso regular,
+em 16px e preenchidos (`.ph-icon`, símbolos `ph-*` do sprite), a mesma família do Métis. O
+conteúdo das páginas segue em Lucide (`.ui-icon`, símbolos `i-*`), com escala e traço coerentes.
 Círculos de identidade no Canvas não substituem os ícones semânticos dos objetos.
 
 ## Components

@@ -86,3 +86,22 @@ export function readableViewportPlan(model, fittedZoom, styles) {
     clamped: clamp,
   };
 }
+
+// Area -> [area, its Systems, the Routines those Systems operate]. An Area without
+// Systems has no members to enclose, so it is absent from the map.
+export function areaHullMembers(model) {
+  const nodeIds = new Set(model.nodes.map((node) => node.id));
+  const routinesBySystem = new Map();
+  for (const edge of model.edges) {
+    if (edge.relation !== 'operates') continue;
+    routinesBySystem.set(edge.source, [...(routinesBySystem.get(edge.source) || []), edge.target]);
+  }
+  const members = new Map();
+  for (const edge of model.edges) {
+    if (edge.relation !== 'contains' || !nodeIds.has(edge.source) || !nodeIds.has(edge.target)) continue;
+    const owned = members.get(edge.source) || [edge.source];
+    owned.push(edge.target, ...(routinesBySystem.get(edge.target) || []).filter((id) => nodeIds.has(id)));
+    members.set(edge.source, owned);
+  }
+  return members;
+}

@@ -75,3 +75,11 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+--------------------------------------------------------------------------------
+ical.js 2.2.1 (https://github.com/kewisch/ical.js)
+Usado em: scripts/lib/ical.bundle.mjs, para ler as agendas iCal da tela Hoje.
+Licença Mozilla Public License 2.0 (https://mozilla.org/MPL/2.0/). O bundle
+contém o código-fonte original sem modificação; a fonte completa está no
+repositório acima e no pacote npm ical.js@2.2.1.
+--------------------------------------------------------------------------------

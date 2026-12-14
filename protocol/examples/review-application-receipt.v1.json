@@ -1,0 +1,32 @@
+{
+  "protocol_version": 1,
+  "receipt_id": "review-application-0b6c2f4e-5d1a-4c7b-9e3f-2a8d6c1b7e90",
+  "outcome": "applied",
+  "decided_at": "2026-11-22T20:10:00.000Z",
+  "approved_by": "role-owner",
+  "draft_id": "review-draft-sanitized",
+  "draft_sha256": "3b1f0e9d8c7a6b5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a10",
+  "origin": {
+    "routine_id": "revisao-semanal",
+    "routine_version": "1.0.0",
+    "run_id": "routine-run-sanitized",
+    "system_id": "revisao-semanal",
+    "system_version": "0.1.0",
+    "window": { "start": "2026-11-16T03:00:00.000Z", "end": "2026-11-23T03:00:00.000Z" },
+    "prepared_at": "2026-11-22T19:40:00.000Z",
+    "expires_at": "2026-11-23T03:00:00.000Z"
+  },
+  "plan_digest": "9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0",
+  "accepted_changes": ["nota-da-revisao", "pausar-site"],
+  "rejected_changes": ["encerrar-site"],
+  "answers": {
+    "foco": { "answered_at": "2026-11-22T20:05:00.000Z", "option_id": "nao" },
+    "projetos-parados": { "answered_at": "2026-11-22T20:06:00.000Z", "items": { "site-ficticio": "pausar" } },
+    "prioridades": { "answered_at": "2026-11-22T20:08:00.000Z", "text_sha256": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90" }
+  },
+  "files": [
+    { "path": "revisoes/2026-w47.md", "operation": "create", "before_sha256": null, "after_sha256": "5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f" },
+    { "path": "projects/site-ficticio.md", "operation": "update", "before_sha256": "679d1de369125e93c427acfec7937b418043e78f7424ae87c7bd2d64c17e023e", "after_sha256": "c1d2e3f405162738495a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f80912" }
+  ],
+  "privacy": { "content_shared_with_community": false, "private_runtime_only": true }
+}

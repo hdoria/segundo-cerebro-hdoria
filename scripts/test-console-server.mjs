@@ -292,7 +292,7 @@ try {
 
   const page = await request(base, '/');
   assert.equal(page.status, 200);
-  assert(page.value.includes('Cérebro hdoria'));
+  assert(page.value.includes('<title>Métis</title>'));
   assert(page.value.includes('data-view="compatibility"'));
   const appBundle = await request(base, '/app.js');
   assert.equal(appBundle.status, 200);

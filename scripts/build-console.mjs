@@ -25,11 +25,13 @@ const bundle = async (options) => {
 };
 // Backend readers must remain portable: installed engines have no node_modules.
 await bundle({ absWorkingDir: root, entryPoints: ['scripts/build-inputs/note-markdown-parser.mjs'], outfile: resolve(root, 'scripts/lib/note-markdown-parser.bundle.mjs'), bundle: true, platform: 'node', format: 'esm', target: 'node20', legalComments: 'eof', logLevel: 'info' });
+await bundle({ absWorkingDir: root, entryPoints: ['scripts/build-inputs/ical.mjs'], outfile: resolve(root, 'scripts/lib/ical.bundle.mjs'), banner: { js: '// ical.js 2.2.1, https://github.com/kewisch/ical.js. Mozilla Public License 2.0, https://mozilla.org/MPL/2.0/. Código sem modificação.' }, bundle: true, platform: 'node', format: 'esm', target: 'node20', legalComments: 'eof', logLevel: 'info' });
 await bundle({ ...shared, entryPoints: ['console/ui/index.jsx'], outfile: output('ui.bundle.js') });
 // Preserve dependency identifiers: arbitrary minified names can collide with the
 // repository's customer-token privacy guard. Syntax/whitespace remain minified.
 await bundle({ ...shared, minify: false, minifyWhitespace: true, minifySyntax: true, minifyIdentifiers: false, entryPoints: ['console/ui/note-workspace.jsx'], outfile: output('note-workspace.bundle.js') });
 await bundle({ ...shared, minify: false, minifyWhitespace: true, minifySyntax: true, minifyIdentifiers: false, entryPoints: ['console/ui/library-workspace.jsx'], outfile: output('library.bundle.js') });
+await bundle({ ...shared, minify: false, minifyWhitespace: true, minifySyntax: true, minifyIdentifiers: false, entryPoints: ['console/ui/review-session.jsx'], outfile: output('review-session.bundle.js') });
 await bundle({ ...shared, entryPoints: ['console/canvas.js'], outfile: output('canvas.bundle.js') });
 const css = await postcss([
   tailwindcss({ base: root, optimize: false }),

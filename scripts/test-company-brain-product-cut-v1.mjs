@@ -26,14 +26,6 @@ function designNumber(name) {
 
 assert.doesNotMatch(app, /^import .*canvas\.bundle\.js/m, 'Canvas não pode bloquear o bootstrap');
 assert.match(app, /import\('\/canvas\.bundle\.js\?v=5'\)/, 'Canvas deve ser carregado dinamicamente');
-const particleSetup=app.slice(app.indexOf('  const design =',app.indexOf('function startParticles()')),app.indexOf('  const particles =',app.indexOf('function startParticles()')));
-assert.ok(particleSetup.includes('const TOTAL'), 'fixture deve executar o orçamento real do ambiente');
-for(const [hardwareConcurrency,expectedCount] of [[2,36],[8,72]]) {
-  const measured=runInNewContext(`${particleSetup}; ({dpr,TOTAL});`,{readDesignNumber:designNumber,window:{devicePixelRatio:3},navigator:{hardwareConcurrency},canvas:{clientWidth:400,clientHeight:300}});
-  assert.equal(measured.TOTAL,expectedCount,'ambiente deve respeitar orçamento de partículas real');
-  assert.equal(measured.dpr,1.5,'Canvas deve limitar densidade de pixels');
-}
-assert.match(app, /visibilitychange/, 'animação deve pausar quando a aba fica oculta');
 
 assert.match(app, /Reproduzir trace/, 'ação deve nomear exatamente o que reproduz');
 assert.match(app, /replay visual indisponível/, 'Run sem eventos deve explicar a limitação');

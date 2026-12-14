@@ -37,9 +37,10 @@ class Renderer {
   constructor(options) { graph = this; this.options = options; this.zoom = 1; this.states = {}; this.draws = 0; this.positions = { source: [80, 220], output: [1280, 220] }; }
   on() {} async render() {} async fitView() { this.zoom = 0.2; } getZoom() { return this.zoom; }
   getZoomRange() { return [0.01, 10]; } async zoomTo(zoom) { this.zoom = zoom; } async focusElement() {}
-  async setElementState(states) { this.states = states; } getRelatedEdgesData() { return []; }
+  async setElementState(states) { this.states = states; } getRelatedEdgesData(id) { return this.related?.[id] || []; }
   getNodeData() { return this.options.data.nodes; } getElementPosition(id) { return this.positions[id]; }
   setSize() {} setOptions(options) { this.options = { ...this.options, ...options }; }
+  getPluginInstance(key) { return { updateMember: () => { (this.hullRepaints ||= []).push(key); } }; }
   async draw() { this.draws += 1; classes.clear(); } destroy() { this.destroyed = true; }
 }
 globalThis.__canvasTokenRenderer = Renderer;
@@ -80,7 +81,7 @@ assert.equal(events.has('cerebro:theme-change'), false);
 assert.equal(motionEvents.has('change'), false);
 assert.equal(frames.size, 0, 'destroy cancels queued theme redraws');
 assert.equal(graph.destroyed, true);
-values.set('--canvas-brain-radius-system', '400px');
+values.set('--canvas-brain-cluster-spacing', '200px');
 values.set('--canvas-brain-handoff-stack-gap', '42px');
 const brainModel = { graph_type: 'brain', nodes: [
   { id: 'system:left', kind: 'system' }, { id: 'system:right', kind: 'system' },
@@ -91,10 +92,59 @@ const brainModel = { graph_type: 'brain', nodes: [
 ]).flat() };
 const brainController = await mountOperationalCanvas({ container, model: brainModel });
 const nodeData = (id) => graph.options.data.nodes.find((node) => node.id === id);
-assert.equal(nodeData('system:left').style.y, -400 * Number.parseFloat(values.get('--canvas-brain-squash')));
+const golden = Math.PI * (3 - Math.sqrt(5));
+const pair = Math.hypot(nodeData('system:left').style.x - nodeData('system:right').style.x, nodeData('system:left').style.y - nodeData('system:right').style.y);
+assert.ok(Math.abs(pair - Math.sqrt(200 ** 2 + 2 * 200 ** 2 - 2 * 200 * 200 * Math.SQRT2 * Math.cos(golden))) < 1e-6, 'cluster spacing comes from shared geometry tokens');
 const firstLane = nodeData('handoff:0').style.y;
 assert.equal(nodeData('handoff:2').style.y - firstLane, 84, 'handoff spacing comes from shared geometry tokens');
 assert.equal(nodeData('handoff:3').style.y, firstLane, 'handoff lane count is a shared display policy');
 brainController.destroy();
+
+for (const [name, value] of Object.entries({ blue: '#3570c4', violet: '#7652c2', teal: '#1e8580', rose: '#bc4270', orange: '#c0612b', green: '#25754b', 'accent-indigo': '#4b5bd6' })) values.set(`--${name}`, value);
+const hullModel = { graph_type: 'brain', nodes: [
+  { id: 'area:sales', kind: 'area' }, { id: 'area:empty', kind: 'area' },
+  { id: 'system:crm', kind: 'system' }, { id: 'routine:weekly', kind: 'routine' },
+], edges: [
+  { id: 'edge:area:sales:crm', source: 'area:sales', target: 'system:crm', relation: 'contains' },
+  { id: 'edge:op', source: 'system:crm', target: 'routine:weekly', relation: 'operates' },
+] };
+const hullController = await mountOperationalCanvas({ container, model: hullModel });
+const hulls = graph.options.plugins;
+assert.deepEqual(hulls.map((hull) => hull.key), ['hull:area:sales'], 'one hull per Area that has Systems');
+assert.equal(hulls[0].type, 'hull');
+assert.deepEqual(hulls[0].members, ['area:sales', 'system:crm', 'routine:weekly']);
+assert.equal(hulls[0].fillOpacity, Number.parseFloat(values.get('--canvas-hull-fill-opacity')), 'hull paint reads design tokens');
+assert.equal(hulls[0].fill, hulls[0].stroke);
+const repaintedBefore = graph.hullRepaints?.length || 0;
+values.set('--canvas-hull-fill-opacity', '.2');
+values.set('--blue', '#000001'); values.set('--violet', '#000002'); values.set('--teal', '#000003');
+values.set('--rose', '#000004'); values.set('--orange', '#000005'); values.set('--green', '#000006'); values.set('--accent-indigo', '#000007');
+events.get('cerebro:theme-change')();
+for (const callback of [...frames.values()]) { frames.clear(); await callback(); }
+assert.equal(graph.options.plugins[0].fillOpacity, 0.2, 'theme change repaints hull options');
+assert.match(graph.options.plugins[0].fill, /^#00000\d$/, 'hull color follows the theme');
+assert.equal(graph.hullRepaints.length, repaintedBefore + 1, 'theme change repaints the mounted hull');
+hullController.destroy();
+
+const latentModel = { graph_type: 'brain', nodes: [
+  { id: 'area:sales', kind: 'area' }, { id: 'system:crm', kind: 'system' }, { id: 'source:drive', kind: 'source' },
+], edges: [
+  { id: 'edge:contains', source: 'area:sales', target: 'system:crm', relation: 'contains' },
+  { id: 'edge:source', source: 'source:drive', target: 'system:crm', relation: 'primary' },
+] };
+const latentController = await mountOperationalCanvas({ container, model: latentModel });
+const edgeOpacity = (id) => graph.options.edge.style.opacity({ id, data: latentModel.edges.find((edge) => edge.id === id) });
+assert.equal(edgeOpacity('edge:source'), 0, 'Source edges are hidden at rest');
+assert.equal(edgeOpacity('edge:contains'), 0.3, 'Area to System edges stay visible');
+graph.related = { 'area:sales': [latentModel.edges[0]], 'system:crm': latentModel.edges, 'source:drive': [latentModel.edges[1]] };
+await latentController.focus('area:sales');
+assert.deepEqual(graph.states['edge:source'], [], 'unrelated Source edges stay latent instead of dimmed');
+assert.deepEqual(graph.states['edge:contains'], ['neighbor']);
+await latentController.focus('system:crm');
+assert.deepEqual(graph.states['edge:source'], ['neighbor'], 'focus on a System reveals its Source edges');
+await latentController.focus('source:drive');
+assert.deepEqual(graph.states['edge:source'], ['neighbor'], 'focus on a Source reveals its edges');
+assert.deepEqual(graph.states['edge:contains'], ['inactive'], 'other edges still dim');
+latentController.destroy();
 delete globalThis.__canvasTokenRenderer;
 console.log('✓ Canvas tokens: shared geometry, paint, theme refresh, reduced motion and lifecycle');

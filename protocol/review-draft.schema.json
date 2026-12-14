@@ -1,0 +1,233 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cerebro.hdoria.me/schemas/review-draft-v1.json",
+  "title": "Review Draft V1",
+  "description": "Rascunho de revisão: proposta privada de runtime que a fase de preparar produz, a sessão do Console revisa e só a confirmação aplica no vault. Regras cruzadas (cobertura das perguntas do contrato, efeitos, slots, base e estados) vivem em scripts/lib/review-draft.mjs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol_version", "draft_id", "state", "origin", "base", "summary", "delivery",
+    "changes", "questions", "answers", "rejected_changes", "privacy"
+  ],
+  "properties": {
+    "protocol_version": { "const": 1 },
+    "draft_id": { "$ref": "#/$defs/ref" },
+    "state": { "enum": ["prepared", "in_review", "applied", "discarded", "expired"] },
+    "origin": {
+      "type": "object", "additionalProperties": false,
+      "required": [
+        "routine_id", "routine_version", "run_id", "system_id", "system_version",
+        "window", "prepared_at", "expires_at"
+      ],
+      "properties": {
+        "routine_id": { "$ref": "#/$defs/id" },
+        "routine_version": { "$ref": "#/$defs/version" },
+        "run_id": { "$ref": "#/$defs/ref" },
+        "system_id": { "$ref": "#/$defs/id" },
+        "system_version": { "$ref": "#/$defs/version" },
+        "window": {
+          "type": "object", "additionalProperties": false, "required": ["start", "end"],
+          "properties": {
+            "start": { "type": "string", "format": "date-time" },
+            "end": { "type": "string", "format": "date-time" }
+          }
+        },
+        "prepared_at": { "type": "string", "format": "date-time" },
+        "expires_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "base": {
+      "type": "array", "maxItems": 200,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["path", "sha256"],
+        "properties": {
+          "path": { "$ref": "#/$defs/vault_path" },
+          "sha256": { "description": "null registra que o arquivo não existia no preparo.", "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" }
+        }
+      }
+    },
+    "summary": {
+      "type": "array", "maxItems": 20,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["id", "label", "value", "evidence"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "value": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "evidence": { "$ref": "#/$defs/evidence_list_required" }
+        }
+      }
+    },
+    "delivery": {
+      "type": "object", "additionalProperties": false, "required": ["change_id"],
+      "properties": { "change_id": { "$ref": "#/$defs/id" } }
+    },
+    "changes": {
+      "type": "array", "minItems": 1, "maxItems": 100,
+      "items": { "oneOf": [
+        { "$ref": "#/$defs/change_create" }, { "$ref": "#/$defs/change_edit" },
+        { "$ref": "#/$defs/change_move" }, { "$ref": "#/$defs/change_mark" }
+      ] }
+    },
+    "questions": {
+      "type": "array", "maxItems": 20,
+      "items": { "oneOf": [
+        { "$ref": "#/$defs/question_choice" }, { "$ref": "#/$defs/question_items" },
+        { "$ref": "#/$defs/question_text" }
+      ] }
+    },
+    "answers": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" },
+      "additionalProperties": {
+        "type": "object", "additionalProperties": false, "required": ["answered_at"],
+        "properties": {
+          "option_id": { "$ref": "#/$defs/id" },
+          "items": {
+            "type": "object",
+            "propertyNames": { "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" },
+            "additionalProperties": { "$ref": "#/$defs/id" }
+          },
+          "text": { "type": "string", "maxLength": 4000 },
+          "answered_at": { "type": "string", "format": "date-time" }
+        }
+      }
+    },
+    "rejected_changes": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
+    "privacy": {
+      "type": "object", "additionalProperties": false,
+      "required": ["content_shared_with_community", "private_runtime_only"],
+      "properties": {
+        "content_shared_with_community": { "const": false },
+        "private_runtime_only": { "const": true }
+      }
+    }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" },
+    "ref": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" },
+    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][A-Za-z0-9.-]+)?$" },
+    "vault_path": {
+      "description": "Caminho relativo ao vault em NFC: sem absoluto, sem barra invertida, sem segmento vazio, oculto (.x, ..) ou privado (private, privado).",
+      "type": "string", "maxLength": 240,
+      "pattern": "^(?:[\\p{L}\\p{N}][\\p{L}\\p{N}_. -]*/)*[\\p{L}\\p{N}][\\p{L}\\p{N}_. -]*$"
+    },
+    "evidence": {
+      "type": "object", "additionalProperties": false, "required": ["kind", "ref"],
+      "properties": {
+        "kind": { "enum": ["note", "task", "event"] },
+        "ref": { "description": "note e task: caminho do vault com #âncora opcional. event: uid do evento.", "type": "string", "minLength": 1, "maxLength": 450 },
+        "excerpt": { "type": "string", "maxLength": 500 }
+      }
+    },
+    "evidence_list": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/evidence" } },
+    "evidence_list_required": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "$ref": "#/$defs/evidence" } },
+    "change_common": {
+      "required": ["id", "kind", "target", "reason", "evidence"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "target": { "$ref": "#/$defs/vault_path" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "evidence": { "$ref": "#/$defs/evidence_list_required" }
+      }
+    },
+    "change_create": {
+      "allOf": [{ "$ref": "#/$defs/change_common" }],
+      "type": "object", "unevaluatedProperties": false, "required": ["after"],
+      "properties": { "kind": { "const": "create" }, "after": { "type": "string", "minLength": 1 } }
+    },
+    "change_edit": {
+      "description": "before é um trecho exato que aparece uma única vez no alvo; after o substitui.",
+      "allOf": [{ "$ref": "#/$defs/change_common" }],
+      "type": "object", "unevaluatedProperties": false, "required": ["before", "after"],
+      "properties": {
+        "kind": { "const": "edit" },
+        "before": { "type": "string", "minLength": 1 },
+        "after": { "type": "string" }
+      }
+    },
+    "change_move": {
+      "allOf": [{ "$ref": "#/$defs/change_common" }],
+      "type": "object", "unevaluatedProperties": false, "required": ["destination"],
+      "properties": { "kind": { "const": "move" }, "destination": { "$ref": "#/$defs/vault_path" } }
+    },
+    "change_mark": {
+      "description": "Define uma propriedade escalar do frontmatter. before null registra que a propriedade não existia.",
+      "allOf": [{ "$ref": "#/$defs/change_common" }],
+      "type": "object", "unevaluatedProperties": false, "required": ["property", "before", "after"],
+      "properties": {
+        "kind": { "const": "mark" },
+        "property": { "type": "string", "pattern": "^[a-z_][a-z0-9_-]{0,63}$" },
+        "before": { "type": ["string", "null"], "maxLength": 200 },
+        "after": { "type": "string", "minLength": 1, "maxLength": 200 }
+      }
+    },
+    "effect": {
+      "type": "object", "additionalProperties": false, "required": ["accept", "reject"],
+      "properties": {
+        "accept": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
+        "reject": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id" } }
+      }
+    },
+    "option": {
+      "type": "object", "additionalProperties": false, "required": ["id", "label", "effect"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "effect": { "$ref": "#/$defs/effect" }
+      }
+    },
+    "options": { "type": "array", "minItems": 2, "maxItems": 6, "items": { "$ref": "#/$defs/option" } },
+    "question_common": {
+      "required": ["id", "source", "kind", "text", "evidence"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "source": { "enum": ["contract", "agent"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "evidence": { "$ref": "#/$defs/evidence_list" }
+      }
+    },
+    "question_choice": {
+      "allOf": [{ "$ref": "#/$defs/question_common" }],
+      "type": "object", "unevaluatedProperties": false, "required": ["options", "allow_free_text"],
+      "properties": {
+        "kind": { "const": "choice" },
+        "options": { "$ref": "#/$defs/options" },
+        "allow_free_text": { "type": "boolean" }
+      }
+    },
+    "question_items": {
+      "allOf": [{ "$ref": "#/$defs/question_common" }],
+      "type": "object", "unevaluatedProperties": false, "required": ["items", "allow_free_text"],
+      "properties": {
+        "kind": { "const": "items" },
+        "items": {
+          "type": "array", "minItems": 1, "maxItems": 30,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["id", "label", "options"],
+            "properties": {
+              "id": { "$ref": "#/$defs/id" },
+              "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+              "target": { "$ref": "#/$defs/vault_path" },
+              "options": { "$ref": "#/$defs/options" }
+            }
+          }
+        },
+        "allow_free_text": { "type": "boolean" }
+      }
+    },
+    "question_text": {
+      "description": "A resposta substitui o marcador <!-- cerebro:slot:<slot_id> --> no after da mudança indicada.",
+      "allOf": [{ "$ref": "#/$defs/question_common" }],
+      "type": "object", "unevaluatedProperties": false, "required": ["fills"],
+      "properties": {
+        "kind": { "const": "text" },
+        "fills": {
+          "type": "object", "additionalProperties": false, "required": ["change_id", "slot_id"],
+          "properties": { "change_id": { "$ref": "#/$defs/id" }, "slot_id": { "$ref": "#/$defs/id" } }
+        },
+        "default": { "type": "string", "maxLength": 4000 }
+      }
+    }
+  }
+}

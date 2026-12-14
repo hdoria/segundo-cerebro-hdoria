@@ -12,6 +12,7 @@ import {
 } from './correction-loop.mjs';
 import { judgmentView } from './judgment-protocol.mjs';
 import { judgmentOrigin, isImportedJudgment } from './judgment-origin.mjs';
+import { isReviewDraftRef } from './review-draft.mjs';
 import { buildExperimentReadModel } from './experiment-protocol.mjs';
 import { buildCompatibilityDiagnostic, readBrainManifest } from './compatibility-diagnostic.mjs';
 import {
@@ -519,7 +520,8 @@ function routineView(root, contract, now, runRecordsById, issues) {
 function judgmentInbox(root, routines, issues, runRecordsById) {
   const names = new Map(routines.map((routine) => [routine.routine_id, routine.name]));
   return listRoutineRunReceipts(root, null, { issues })
-    .filter((receipt) => receipt.status === 'completed' && receipt.output_ref)
+    // A review preparation is decided in the review session, not judged as a delivery.
+    .filter((receipt) => receipt.status === 'completed' && receipt.output_ref && !isReviewDraftRef(root, receipt.output_ref))
     .map((receipt) => {
       const runRecord = runRecordsById.get(receipt.run_id) || null;
       let judgment;

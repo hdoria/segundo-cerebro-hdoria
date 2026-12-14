@@ -20,6 +20,12 @@ function loadNoteWorkspace() {
   return noteWorkspaceModulePromise;
 }
 
+let reviewSessionModulePromise = null;
+function loadReviewSession() {
+  if (!reviewSessionModulePromise) reviewSessionModulePromise = import('/review-session.bundle.js?v=5').catch(error => { reviewSessionModulePromise = null; throw error; });
+  return reviewSessionModulePromise;
+}
+
 let libraryWorkspaceModulePromise = null;
 function loadLibraryWorkspace() {
   if (!libraryWorkspaceModulePromise) libraryWorkspaceModulePromise = import('/library.bundle.js?v=1').catch(error => { libraryWorkspaceModulePromise = null; throw error; });
@@ -77,6 +83,7 @@ const state = {
   procedures: { data: null, loading: false, loaded: false, error: null, available: false, selected: null, reveal: false },
   vibeMakers: { filter: 'all', query: '', data: null, loading: false, error: null, selected: null },
   tools: { data: null, loading: false, error: null },
+  calendar: { data: null, loading: false, error: null, connecting: false, confirmDisconnect: false },
   hermesTarget: { loaded: false, loading: false, ssh_hosts: [], default_brain_path: '', choice: null, draft: null, saving: false, other: false, helpOpen: false, test: { running: false, host: '', code: null } },
   hermesRemote: { data: null, loading: false, error: null },
   cases: { list: null, detail: null, form: null, preview: null, actor: '' },
@@ -87,11 +94,13 @@ const state = {
   areaFiles: { data: null, loading: false, loaded: false, error: false, request: 0, offset: 0, limit: 50 },
   metrics: { data: null, loading: false, loaded: false, error: false, request: 0, system: '', workflow: '' },
   tasks: { data: null, loading: false, loaded: false, error: false, request: 0, pending: new Set(), notice: '', stale: false, filter: storedChoice('cb-tasks-filter', ['open', 'all', 'done'], 'open'), sort: storedChoice('cb-tasks-sort', ['project', 'due', 'updated', 'name'], 'project'), group: storedChoice('cb-tasks-group', ['note', 'due', 'type', 'none'], 'note'), q: '', collapsed: storedSet('cb-tasks-collapsed') },
-  inbox: { data: null, loading: false, loaded: false, error: false, request: 0, unread: false, offset: 0, limit: 50, mutation: null, mutationError: '' },
+  inbox: { data: null, loading: false, loaded: false, error: false, request: 0, unread: true, offset: 0, limit: 50, mutation: null, mutationError: '' },
   localFileRequest: 0,
   selectedLocalFile: null,
   noteWorkspace: null,
   library: { controller: null, snapshot: null, request: 0, loading: false, area: '' },
+  // Sessão de revisão: a chave do Rascunho vem da URL /revisao; respostas vivem no próprio Rascunho.
+  review: { key: null, controller: null, mountedKey: '', request: 0, list: null },
   localViewContext: '',
   canvas: {
     scope: 'brain', ref: null, editable: false, controller: null, graph: null, positions: null,
@@ -198,6 +207,11 @@ const labels = {
   'routine-paused': 'Pausada',
   'routine-not-approved': 'Aguardando aprovação',
   'routine-migration-cancelled': 'Migração cancelada',
+  'review-draft-prepared': 'Rascunho de revisão pronto',
+  'review-draft-invalid': 'Rascunho recusado pela validação',
+  'review-draft-payload-not-json': 'Resposta do modelo não veio em JSON',
+  'review-draft-payload-invalid': 'Resposta do modelo fora do formato',
+  'executor-failed': 'Executor falhou',
   'executor-missing': 'Executor ausente',
   'executor-authentication-required': 'Login necessário',
   'executor-degraded': 'Executor degradado',
@@ -1823,6 +1837,154 @@ function vaultList(items, emptyText) {
   return `<div class="decision-list vault-list" role="list">${items.map((item, index) => `<div class="decision-row" role="listitem"><b>${index + 1}</b><div><strong>${escapeHtml(item.text)}</strong>${item.meta ? `<small>${escapeHtml(item.meta)}</small>` : ''}</div>${item.side ? `<span class="decision-age${item.late ? ' late' : ''}">${escapeHtml(item.side)}</span>` : '<span></span>'}</div>`).join('')}</div>`;
 }
 
+// Agenda de hoje e amanhã, lida pelo servidor a partir do Google (OAuth) ou de endereços iCal
+// guardados no cofre. Só hora, título e rótulo da agenda; endereço e token nunca chegam ao navegador.
+const CALENDAR_ERRORS = {
+  'calendar-unreachable': 'não respondeu',
+  'calendar-invalid': 'devolveu algo que não é uma agenda iCal',
+  'calendar-too-large': 'é grande demais para ler',
+  'calendar-secret-missing': 'está sem endereço no cofre; adicione de novo',
+  'calendar-url-invalid': 'tem um endereço que não é https',
+  'calendar-google-reconnect': 'perdeu a autorização do Google; reconecte',
+  'calendar-google-denied': 'recusou a leitura pelo Google',
+  'calendar-google-unconfigured': 'está sem o app do Google configurado neste Console',
+};
+const CALENDAR_ADD_COMMAND = 'node .cerebro/bin/cerebro.mjs calendar add --label=Pessoal';
+// Resultado da volta do Google, que chega como ?agenda=<código> na URL.
+const GOOGLE_CONNECT_RESULTS = {
+  'google-connected': ['Google Agenda conectada.', 'good'],
+  'google-cancelled': ['Conexão com o Google cancelada.', 'bad'],
+  'google-state-invalid': ['O pedido de conexão expirou. Clique em Conectar de novo.', 'bad'],
+  'google-scope-missing': ['Faltou autorizar a leitura da agenda. Conecte de novo e marque as duas permissões.', 'bad'],
+  'google-unconfigured': ['Este Console está sem o app do Google configurado.', 'bad'],
+  'google-vault-failed': ['O cofre do sistema não guardou a autorização, então o acesso foi revogado. Desbloqueie o cofre e conecte de novo.', 'bad'],
+  'google-denied': ['O Google recusou a conexão. Conecte de novo.', 'bad'],
+  'google-reconnect': ['O Google recusou a autorização. Conecte de novo.', 'bad'],
+  unreachable: ['O Google não respondeu. Tente de novo em instantes.', 'bad'],
+  limit: ['O limite é de 10 agendas.', 'bad'],
+};
+
+function icalHelp() {
+  return `<p class="muted">No terminal, na pasta do Cérebro, rode o comando abaixo e cole o endereço secreto em formato iCal da agenda (no Google Agenda: Configurações da agenda, Integrar agenda).</p><button type="button" class="copy-ref" data-copy-ref="${escapeHtml(CALENDAR_ADD_COMMAND)}">${escapeHtml(CALENDAR_ADD_COMMAND)} ${iconMarkup('copy')}</button>`;
+}
+
+function googleConnectButton(google, text = 'Conectar Google Agenda') {
+  const busy = state.calendar.connecting;
+  return `<button type="button" class="action primary" data-google-connect ${busy || !google.vault ? 'disabled' : ''}>${busy ? 'Abrindo o Google…' : escapeHtml(text)}</button>`;
+}
+
+function googleActions(data) {
+  const google = data.google || {};
+  if (!google.available) return '';
+  if (!google.connected) return googleConnectButton(google);
+  if (state.calendar.confirmDisconnect) {
+    return `<button type="button" class="action" data-google-disconnect-cancel>Cancelar</button><button type="button" class="action danger" data-google-disconnect-confirm>Desconectar e revogar o acesso</button>`;
+  }
+  const reconnect = data.errors.some((item) => item.reason_code === 'calendar-google-reconnect');
+  return `${reconnect ? googleConnectButton(google, 'Reconectar Google') : ''}<button type="button" class="action" data-google-disconnect>Desconectar Google</button>`;
+}
+
+function agendaTime(event) {
+  if (event.all_day) return 'dia todo';
+  if (event.start) return event.start;
+  return event.end ? `até ${event.end}` : 'dia todo';
+}
+
+function agendaList(events, showCalendar, emptyText) {
+  if (!events.length) return `<p class="muted">${escapeHtml(emptyText)}</p>`;
+  return `<div class="decision-list agenda-list" role="list">${events.map((event) => `<div class="decision-row" role="listitem"><b>${escapeHtml(agendaTime(event))}</b><div><strong>${escapeHtml(event.title)}</strong>${showCalendar ? `<small>${escapeHtml(event.calendar)}</small>` : ''}</div><span class="decision-age">${event.start && event.end ? `até ${escapeHtml(event.end)}` : ''}</span></div>`).join('')}</div>`;
+}
+
+function agendaPanel() {
+  const { data, loading, error } = state.calendar;
+  const refresh = `<button type="button" class="action" data-calendar-refresh ${loading ? 'disabled' : ''}>${loading ? 'Atualizando…' : 'Atualizar'}</button>`;
+  let body;
+  let meta = '';
+  if (!data && loading) body = '<p class="muted">Carregando a agenda…</p>';
+  else if (!data) body = `<p class="muted">Não foi possível ler a agenda agora.</p>${refresh}`;
+  else if (!data.configured) {
+    const google = data.google || {};
+    body = google.available
+      ? `<p class="muted">Nenhuma agenda conectada. Conecte a sua conta Google: o Console pede só leitura das agendas e dos eventos, e a autorização fica no cofre do sistema.</p>
+        ${google.vault ? '' : '<p class="muted">O cofre do sistema não está disponível neste computador, então a conexão com o Google fica desligada.</p>'}
+        <div class="agenda-actions">${googleConnectButton(google)}</div>
+        <details class="today-more"><summary>Usar endereço iCal${iconMarkup('chevron-down')}</summary>${icalHelp()}</details>`
+      : `<p class="muted">Nenhuma agenda conectada.</p>${icalHelp()}`;
+  } else {
+    const [today, tomorrow] = data.days;
+    const calendars = new Set(data.days.flatMap((day) => day.events.map((event) => event.calendar)));
+    const showCalendar = calendars.size > 1;
+    const failures = data.errors.map((item) => `<li>${escapeHtml(item.calendar)} ${escapeHtml(CALENDAR_ERRORS[item.reason_code] || 'não pôde ser lida')}.</li>`).join('');
+    const checked = new Date(data.generated_at);
+    meta = Number.isNaN(checked.getTime()) ? '' : `atualizada às ${String(checked.getHours()).padStart(2, '0')}:${String(checked.getMinutes()).padStart(2, '0')}`;
+    body = `${agendaList(today.events, showCalendar, 'Nada na agenda hoje.')}
+      <details class="today-more"><summary>Amanhã · ${tomorrow.events.length ? `${tomorrow.events.length} ${tomorrow.events.length === 1 ? 'evento' : 'eventos'}` : 'livre'}${iconMarkup('chevron-down')}</summary>${agendaList(tomorrow.events, showCalendar, 'Nada na agenda amanhã.')}</details>
+      ${failures ? `<div class="boundary-note"><b>Agenda com problema</b><ul class="agenda-errors">${failures}</ul></div>` : ''}
+      <div class="agenda-actions">${googleActions(data)}${refresh}</div>`;
+  }
+  if (error && data) meta = 'mostrando a última leitura';
+  return `<section class="today-block dashboard-panel" data-identity="blue"><div class="subheading"><h3><span class="panel-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24"><use href="#i-clock"/></svg></span>Agenda</h3><span>${escapeHtml(meta)}</span></div><div class="panel-body">${body}</div></section>`;
+}
+
+async function loadCalendar(refresh = false) {
+  if (state.calendar.loading) return;
+  state.calendar.loading = true;
+  state.calendar.error = null;
+  if (refresh && state.view === 'today') render();
+  try {
+    state.calendar.data = await getJson(refresh ? '/api/calendar?refresh=1' : '/api/calendar');
+  } catch (error) {
+    state.calendar.error = error.message;
+    if (refresh) toast('Não foi possível atualizar a agenda agora.', 'bad');
+  } finally {
+    state.calendar.loading = false;
+    if (state.view === 'today') render();
+  }
+}
+
+// O Google volta para esta mesma aba; o servidor guarda o token e devolve só ?agenda=<código>.
+async function connectGoogleCalendar() {
+  if (state.calendar.connecting) return;
+  state.calendar.connecting = true;
+  render();
+  try {
+    const { auth_url: authUrl } = await mutate('/api/calendar/google/start', {});
+    window.location.assign(authUrl);
+  } catch (error) {
+    state.calendar.connecting = false;
+    render();
+    const messages = {
+      'calendar-google-vault-unavailable': 'O cofre do sistema não está disponível para guardar a autorização.',
+      'calendar-limit': 'O limite é de 10 agendas.',
+    };
+    toast(messages[error.message] || 'Não foi possível abrir o Google agora.', 'bad');
+  }
+}
+
+async function disconnectGoogleCalendar() {
+  state.calendar.confirmDisconnect = false;
+  try {
+    const result = await mutate('/api/calendar/google/disconnect', {});
+    if (!result.deleted) toast('Google Agenda desconectada, mas o cofre do sistema não apagou a autorização. Apague o item google:calendar no cofre.', 'bad');
+    else if (!result.revoked) toast('Google Agenda desconectada. O Google não confirmou a revogação; confira em myaccount.google.com/permissions.', 'bad');
+    else toast('Google Agenda desconectada e acesso revogado.');
+  } catch {
+    toast('Não foi possível desconectar o Google agora.', 'bad');
+  }
+  await loadCalendar(true);
+}
+
+function showGoogleConnectResult() {
+  const params = new URLSearchParams(window.location.search);
+  const code = params.get('agenda');
+  if (!code) return;
+  params.delete('agenda');
+  const query = params.toString();
+  window.history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`);
+  const [message, kind] = GOOGLE_CONNECT_RESULTS[code] || ['Não foi possível conectar o Google agora.', 'bad'];
+  toast(message, kind);
+}
+
 function renderVaultToday(vault) {
   const daily = vault.daily;
   const projects = vault.projects;
@@ -1834,12 +1996,13 @@ function renderVaultToday(vault) {
     side: project.days === null ? '?' : `${project.days}d`,
     late: (project.days ?? Infinity) >= 30,
   })), 'Nenhum projeto ativo parado.');
-  return `<div class="today-dashboard">
+  return `${reviewWaitingPanel()}<div class="today-dashboard">
     <div class="today-column">
       <section class="today-block dashboard-panel" data-identity="indigo"><div class="subheading"><h3><span class="panel-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24"><use href="#i-today"/></svg></span>Foco</h3><span>${escapeHtml(vault.focus.ref || 'sem fonte')}</span></div><div class="panel-body">${focus}</div></section>
       <section class="today-block dashboard-panel" data-identity="violet"><div class="subheading"><h3><span class="panel-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24"><use href="#i-check"/></svg></span>${daily?.is_today ? 'Prioridades de hoje' : 'Prioridades da última daily'}</h3><span>${escapeHtml(daily?.ref || '')}</span></div><div class="panel-body">${priorities}</div></section>
     </div>
     <div class="today-column today-aside">
+      ${agendaPanel()}
       <section class="today-block dashboard-panel" data-identity="orange"><div class="subheading"><h3><span class="panel-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24"><use href="#i-clock"/></svg></span>Projetos parados</h3><span>${projects.stale_total} de ${projects.active} ativos sem update há ${projects.stale_days}+ dias</span></div><div class="panel-body">${stale}${projects.stale_total > projects.stale.length ? `<p class="muted">Mais ${projects.stale_total - projects.stale.length} na weekly review.</p>` : ''}</div></section>
       ${vault.inbox ? `<section class="today-block dashboard-panel" data-identity="teal"><div class="subheading"><h3><span class="panel-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24"><use href="#i-inbox"/></svg></span>Inbox</h3><span>${escapeHtml(vault.inbox.ref)}</span></div><div class="panel-body"><p class="muted">${vault.inbox.count ? `${vault.inbox.count} captura(s) esperando triagem.` : 'Inbox vazio.'}</p><button type="button" class="action" data-view="files">Ver arquivos ${iconMarkup('arrow-right')}</button></div></section>` : ''}
     </div>
@@ -1861,9 +2024,10 @@ function renderToday() {
   const laterDecisions = queue?.available ? queue.open.slice(5) : [];
   const priorityRoutines = routines.slice(0, 4);
   const laterRoutines = routines.slice(4);
-  return `<div class="today-dashboard${queue?.available || pending.length ? '' : ' is-single'}"><div class="today-column">
+  return `${reviewWaitingPanel()}<div class="today-dashboard${queue?.available || pending.length ? '' : ' is-single'}"><div class="today-column">
     ${queue?.available ? `<section class="today-block dashboard-panel" data-identity="orange"><div class="subheading"><h3><span class="panel-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24"><use href="#i-judgments"/></svg></span>Decidir agora</h3><span>${queue.open_count} abertas · ${queue.decided_total} decididas</span></div><div class="panel-body"><div class="decision-list" role="list">${decisionRows || '<p class="muted">Fila vazia — nada espera seu martelo.</p>'}</div>${laterDecisions.length ? `<details class="today-more"><summary>Ver mais ${laterDecisions.length} decisões${iconMarkup('chevron-down')}</summary><div class="decision-list" role="list">${laterDecisions.map((item, index) => decisionRow(item, index + 5)).join('')}</div></details>` : ''}<div class="boundary-note"><b>Uma fila, um juiz</b>O veredito acontece na mesa de martelo; o Console mostra a verdade, não a substitui.</div></div></section>` : ''}
     ${pending.length ? `<section class="today-block dashboard-panel" data-identity="rose"><div class="subheading"><h3><span class="panel-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24"><use href="#i-judgments"/></svg></span>Outputs para julgar</h3><span>${pending.length} pendentes</span></div><div class="panel-body">${judgmentList(pending)}</div></section>` : ''}  </div><div class="today-column today-aside">
+    ${agendaPanel()}
     <section class="today-block dashboard-panel" data-identity="blue"><div class="subheading"><h3><span class="panel-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24"><use href="#i-play"/></svg></span>Trabalhar agora</h3><span>${routines.length} rotinas no radar</span></div><div class="panel-body"><div class="routine-list">${priorityRoutines.length ? priorityRoutines.map(routineCard).join('') : empty('Nenhuma rotina pede atenção', 'Rotinas ativas e prontas aparecem aqui.')}</div>${laterRoutines.length ? `<details class="today-more"><summary>Ver mais ${laterRoutines.length} rotinas${iconMarkup('chevron-down')}</summary><div class="routine-list">${laterRoutines.map(routineCard).join('')}</div></details>` : ''}</div></section>  </div></div>`;
 }
 
@@ -1964,9 +2128,8 @@ function runTimingPanel(graph) {
 
 function renderCanvas() {
   const hasRef = state.canvas.scope !== 'brain';
-  const areaTitle = state.canvas.scope === 'brain' ? 'Mapa da Empresa'
-    : state.canvas.scope === 'system' ? (state.model.systems.find((system) => system.system_id === state.canvas.ref)?.name || 'Sistema')
-      : 'Execução';
+  const areaTitle = state.canvas.scope === 'system' ? (state.model.systems.find((system) => system.system_id === state.canvas.ref)?.name || 'Sistema')
+    : 'Execução';
   const cockpitSystem = state.canvas.scope === 'system' && state.canvas.ref
     ? state.model.systems.find((system) => system.system_id === state.canvas.ref) : null;
   return `<div class="canvas-page${cockpitSystem ? ' with-cockpit' : ''}">
@@ -1988,9 +2151,6 @@ function renderCanvas() {
         <span class="canvas-movement-hint">Arraste o fundo para mover o mapa.</span>
       </div>
         <div class="canvas-viewport">
-        <div class="canvas-ambient one"></div><div class="canvas-ambient two"></div>
-        <canvas id="canvas-particles" class="canvas-particles"></canvas>
-        <div class="canvas-area-title">${escapeHtml(areaTitle)}</div>
         <div id="operational-canvas" class="operational-canvas"><div class="loading"><i></i><span>Compilando grafo local…</span></div></div>
         <div id="canvas-origin" class="canvas-origin"></div>
         <section id="run-timing" class="run-timing" hidden aria-label="Duração por etapa do Run"></section>
@@ -2222,6 +2382,88 @@ function activeNoteWorkspace() {
   return state.library?.controller?.getActiveNote?.() || state.noteWorkspace;
 }
 
+/* Sessão de revisão: rota própria (/revisao), a tela Hoje só avisa. A tela lê e grava
+   apenas o Rascunho privado; nenhuma nota do vault muda antes da confirmação. */
+function reviewKeyFromLocation() {
+  if (window.location.pathname !== '/revisao') return null;
+  const params = new URLSearchParams(window.location.search);
+  const [routine_id, start, end] = ['rotina', 'inicio', 'fim'].map((name) => params.get(name));
+  return routine_id && start && end ? { routine_id, window: { start, end } } : null;
+}
+const reviewUrl = (key) => `/revisao?${new URLSearchParams({ rotina: key.routine_id, inicio: key.window.start, fim: key.window.end })}`;
+
+function openReview(key) {
+  state.review.key = key;
+  state.view = 'review';
+  if (`${window.location.pathname}${window.location.search}` !== reviewUrl(key)) window.history.pushState(null, '', reviewUrl(key));
+  closeDrawer();
+  render();
+}
+
+function syncReviewLocation() {
+  if (state.view !== 'review' && window.location.pathname === '/revisao') window.history.pushState(null, '', '/');
+}
+
+function reviewWaitingPanel() {
+  const sessions = state.review.list?.sessions || [];
+  if (!sessions.length) return '';
+  const waiting = sessions.filter((session) => session.state !== 'expired');
+  const rows = sessions.map((session) => {
+    const expired = session.state === 'expired';
+    const detail = expired ? `Venceu ${fmtRelative(session.expires_at)}. Prepare de novo para responder.`
+      : `${session.pending_questions ? `${session.pending_questions} de ${session.questions} perguntas pendentes` : 'Perguntas respondidas, falta a revisão final'} · vence ${fmtRelative(session.expires_at)}`;
+    return `<div class="review-waiting-row"><div><strong>${escapeHtml(session.routine_name)}</strong><small>${escapeHtml(detail)}</small></div><button type="button" class="action${expired ? '' : ' primary'}" data-open-review="${escapeHtml(JSON.stringify(session.key))}">${expired ? 'Ler rascunho' : session.state === 'prepared' ? 'Começar revisão' : 'Continuar revisão'} ${iconMarkup('arrow-right')}</button></div>`;
+  }).join('');
+  const pending = waiting.reduce((total, session) => total + session.pending_questions, 0);
+  return `<section class="today-block dashboard-panel review-waiting" data-identity="violet"><div class="subheading"><h3><span class="panel-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24"><use href="#i-judgments"/></svg></span>Revisão esperando você</h3><span>${pending ? `${pending} ${pending === 1 ? 'pergunta pendente' : 'perguntas pendentes'}` : waiting.length ? `${waiting.length} ${waiting.length === 1 ? 'revisão aberta' : 'revisões abertas'}` : 'nenhuma revisão aberta'}</span></div><div class="panel-body">${rows}</div></section>`;
+}
+
+function renderReview() {
+  if (!state.review.key) return empty('Nenhuma revisão escolhida', 'Abra uma revisão pelo aviso na tela Hoje.');
+  return '<div id="review-mount" class="review-mount"><p role="status">Abrindo a revisão…</p></div>';
+}
+
+function disposeReviewView() {
+  const review = state.review;
+  review.request++;
+  if (!review.controller) return;
+  review.controller.dispose();
+  review.controller = null;
+  review.mountedKey = '';
+}
+
+async function mountReviewView() {
+  const review = state.review;
+  const host = $('#review-mount');
+  const mountedKey = JSON.stringify(review.key);
+  if (!host || state.view !== 'review' || (review.controller && review.mountedKey === mountedKey)) return;
+  disposeReviewView();
+  const request = review.request;
+  const current = () => state.view === 'review' && review.request === request && host.isConnected;
+  try {
+    const module = await loadReviewSession();
+    if (!current()) return;
+    const key = review.key;
+    review.controller = module.mountReviewSession(host, {
+      key,
+      load: (target) => getJson(`/api/review-drafts/${encodeURIComponent(target.routine_id)}?${new URLSearchParams({ start: target.window.start, end: target.window.end })}`),
+      save: ({ expected_sha256, action }) => mutate(`/api/review-drafts/${encodeURIComponent(key.routine_id)}/session`, { start: key.window.start, end: key.window.end, expected_sha256, action }),
+      onSaved: () => { void getJson('/api/review-drafts').then((list) => { state.review.list = list; if (state.view === 'today') render(); }, () => {}); },
+      // Preparing again is the routine's own manual run; its new draft shows up in Hoje.
+      prepare: async (target) => {
+        const result = await mutate(`/api/routines/${encodeURIComponent(target.routine_id)}/run`, {});
+        if (result.status !== 'completed') throw new Error(result.reason_code || 'request-failed');
+      },
+      onPrepared: () => { void getJson('/api/review-drafts').then((list) => { state.review.list = list; state.view = 'today'; render(); }, () => { state.view = 'today'; render(); }); },
+      approvedBy: state.cases?.actor || APPROVED_BY_FIELD.value,
+      onExit: () => { state.view = 'today'; render(); },
+    });
+    review.mountedKey = mountedKey;
+  } catch {
+    if (current()) renderMarkup(host, empty('Revisão indisponível', 'Não foi possível abrir a sessão de revisão. Atualize a página para tentar novamente.'));
+  }
+}
+
 function disposeLibraryView() {
   const library = state.library;
   if (!library) return;
@@ -2368,19 +2610,41 @@ async function loadBusinessMetrics() {
   }
 }
 
+const NOTICE_KIND = { run: 'Execução', routine: 'Rotina', judgment: 'Julgamento', decision: 'Decisão', import: 'Importação' };
+
+function noticeRow(notice, slot) {
+  const when = notice.occurred_at ? fmtDate(notice.occurred_at, !/^\d{4}-\d{2}-\d{2}$/.test(notice.occurred_at)) : 'Sem data';
+  const busy = Boolean(slot.mutation);
+  const readLabel = slot.mutation === notice.id ? 'Salvando…' : notice.read ? 'Marcar não lido' : 'Marcar lido';
+  return `<li class="inbox-trow${notice.read ? ' is-read' : ''}" data-severity="${escapeHtml(notice.severity)}">
+    <div class="inbox-cell-title"><span class="inbox-dot" aria-hidden="true"></span><span class="inbox-title"><b>${escapeHtml(notice.title)}</b><small><span class="inbox-status">${escapeHtml(label(notice.status))}</span> · ${escapeHtml(NOTICE_KIND[notice.kind] || 'Aviso')}${notice.read ? ' · lido' : ''}</small></span></div>
+    <span class="inbox-cell-system">${notice.system_ref ? `<code>${escapeHtml(notice.system_ref)}</code>` : '<span class="muted">Sem sistema</span>'}${notice.area_ref ? `<small>${escapeHtml(notice.area_ref)}</small>` : ''}</span>
+    <span class="inbox-cell-when"><time>${when}</time></span>
+    <span class="inbox-cell-actions"><button type="button" class="table-action" data-inbox-source="${escapeHtml(notice.id)}" title="${escapeHtml(notice.evidence_ref)}">Abrir →</button><button type="button" class="table-action" data-inbox-read="${escapeHtml(notice.id)}"${busy ? ' disabled' : ''} aria-label="${escapeHtml(`${readLabel}: ${notice.title}, ${when}`)}">${readLabel}</button></span>
+  </li>`;
+}
+
 function renderOperationalInbox() {
   const slot = state.inbox;
   if (!slot.loaded && !slot.loading) void loadOperationalInbox();
-  const counts = slot.data?.counts;
-  const toolbar = `<div class="inbox-toolbar"><label><input type="checkbox" data-inbox-unread${slot.unread ? ' checked' : ''}>Somente não lidos</label><p>${counts ? `${counts.unread} não lidos · ${counts.total} avisos na seleção` : 'Avisos da área selecionada'}</p></div><p class="section-help">Marcar como lido guarda sua leitura nesta máquina. A pendência continua na origem.</p>`;
+  const data = slot.data;
+  const counts = data?.counts;
+  const notices = data?.notices || [];
+  const unreadHere = notices.filter((notice) => !notice.read).length;
+  const status = counts ? `${counts.unread} ${counts.unread === 1 ? 'não lido' : 'não lidos'} de ${counts.total}` : 'Avisos da área selecionada';
+  const markAll = slot.loaded && unreadHere > 1
+    ? `<button type="button" class="action" data-inbox-read-all${slot.mutation ? ' disabled' : ''}>${slot.mutation === 'all' ? 'Salvando…' : `Marcar ${unreadHere} como lidos`}</button>` : '';
+  const toolbar = `<div class="tasks-toolbar inbox-toolbar"><label><span>Mostrar</span><select data-inbox-unread><option value="unread"${slot.unread ? ' selected' : ''}>Não lidos</option><option value="all"${slot.unread ? '' : ' selected'}>Todos</option></select></label>${markAll}<span class="tasks-count" role="status">${status}</span></div>`;
+  const help = '<p class="section-help">Marcar como lido guarda sua leitura nesta máquina. A pendência continua na origem; uma falha some sozinha quando a mesma rotina roda bem depois.</p>';
   if (slot.loading || !slot.loaded) return `${toolbar}<div class="inbox-loading" role="status"><p>Lendo avisos operacionais…</p><div></div><div></div><div></div></div>`;
   if (slot.error) return `${toolbar}<div class="local-read-status" role="status"><p>Não foi possível ler os avisos locais.</p><button type="button" class="action" data-inbox-retry>Tentar novamente</button></div>`;
-  const data = slot.data;
   if (data?.available === false) return `${toolbar}${empty('Avisos indisponíveis', 'As referências operacionais não estão disponíveis para leitura. Atualize o Console para tentar novamente.')}`;
-  const notices = data?.notices || [];
-  const rows = notices.map((notice) => `<li class="operational-notice${notice.read ? ' is-read' : ''}"><div class="inbox-notice-heading"><h2>${escapeHtml(notice.title)}</h2>${badge(notice.status, notice.severity === 'error' ? 'bad' : 'warn')}</div><p class="inbox-notice-meta"><span>${notice.read ? 'Lido' : 'Não lido'}</span><time>${notice.occurred_at ? fmtDate(notice.occurred_at, !/^\d{4}-\d{2}-\d{2}$/.test(notice.occurred_at)) : 'Sem data registrada'}</time>${notice.system_ref ? `<code>${escapeHtml(notice.system_ref)}</code>` : ''}${notice.area_ref ? `<code>${escapeHtml(notice.area_ref)}</code>` : ''}</p><code class="inbox-evidence">${escapeHtml(notice.evidence_ref)}</code><div class="inbox-notice-actions"><button type="button" class="action" data-inbox-source="${escapeHtml(notice.id)}">Abrir origem</button><button type="button" class="action" data-inbox-read="${escapeHtml(notice.id)}"${slot.mutation ? ' disabled' : ''}>${slot.mutation === notice.id ? 'Salvando leitura…' : notice.read ? 'Marcar como não lido' : 'Marcar como lido'}</button></div></li>`).join('');
   const pagination = data && data.total > data.limit ? `<div class="local-pagination"><span>${data.offset + 1}–${Math.min(data.offset + data.limit, data.total)} de ${data.total} avisos</span><div><button type="button" class="action" data-inbox-page="${Math.max(0, data.offset - data.limit)}"${data.offset === 0 ? ' disabled' : ''}>Anterior</button><button type="button" class="action" data-inbox-page="${data.offset + data.limit}"${data.offset + data.limit >= data.total ? ' disabled' : ''}>Próxima</button></div></div>` : '';
-  return `${toolbar}${slot.mutationError ? `<p class="section-help" role="status">${escapeHtml(slot.mutationError)}</p>` : ''}${notices.length ? `<ul class="operational-inbox">${rows}</ul>${pagination}` : empty(slot.unread ? 'Nenhum aviso não lido' : 'Nenhum aviso nesta seleção', 'Os avisos aparecem a partir de falhas, bloqueios e decisões pendentes registrados. Ajuste a área ou o filtro para ampliar a seleção.')}${data?.issues?.length ? '<p class="section-help" role="status">Alguns registros não puderam ser lidos. Os avisos válidos disponíveis estão acima.</p>' : ''}`;
+  const table = `<div class="inbox-table" role="region" aria-label="Avisos operacionais"><div class="inbox-thead" aria-hidden="true"><span>Aviso</span><span>Sistema</span><span>Quando</span><span></span></div><ul class="inbox-trows">${notices.map((notice) => noticeRow(notice, slot)).join('')}</ul></div>`;
+  const none = slot.unread && counts?.total
+    ? empty('Tudo lido', `Nenhum aviso novo. ${counts.total} ${counts.total === 1 ? 'aviso lido continua' : 'avisos lidos continuam'} em Todos.`)
+    : empty('Nenhum aviso nesta seleção', 'Os avisos aparecem a partir de falhas, bloqueios e decisões pendentes registrados. Ajuste a área ou o filtro para ampliar a seleção.');
+  return `${toolbar}${help}${slot.mutationError ? `<p class="section-help" role="status">${escapeHtml(slot.mutationError)}</p>` : ''}${notices.length ? `${table}${pagination}` : none}${data?.issues?.length ? '<p class="section-help" role="status">Alguns registros não puderam ser lidos. Os avisos válidos disponíveis estão acima.</p>' : ''}`;
 }
 
 /* Tarefas: checkboxes `- [ ]` das notas. O Console só mostra e marca; a nota continua a
@@ -2605,17 +2869,26 @@ async function loadOperationalInbox() {
 }
 
 async function markOperationalNotice(id) {
+  const notice = state.inbox.data?.notices.find((item) => item.id === id);
+  if (!notice) return;
+  await saveNoticeReads(id, { id, fingerprint: notice.fingerprint, read: !notice.read });
+}
+
+async function markAllOperationalNotices() {
+  const items = (state.inbox.data?.notices || []).filter((notice) => !notice.read).map(({ id, fingerprint }) => ({ id, fingerprint }));
+  if (items.length) await saveNoticeReads('all', { items, read: true });
+}
+
+async function saveNoticeReads(mutation, payload) {
   const slot = state.inbox;
   if (slot.mutation) return;
-  const notice = slot.data?.notices.find((item) => item.id === id);
-  if (!notice) return;
-  slot.mutation = id;
+  slot.mutation = mutation;
   slot.mutationError = '';
   slot.request++; // In-flight lists cannot replace the state being changed.
   slot.loading = false;
   renderLocalWorkspace();
   try {
-    await mutate('/api/operational-inbox/read', { id, fingerprint: notice.fingerprint, read: !notice.read });
+    await mutate('/api/operational-inbox/read', payload);
   } catch {
     slot.mutationError = 'A leitura não foi salva. Confira os avisos atualizados e tente novamente.';
   } finally {
@@ -4411,8 +4684,9 @@ document.addEventListener('click', (event) => {
   if (event.target.closest('[data-hermes-hosts-refresh]')) void loadHermesTarget({ notify: true });
 });
 
-const renderers = { activation: renderActivation, compatibility: renderCompatibility, today: renderToday, tasks: renderTasks, anatomy: renderAnatomy, system: renderSystemWorkspace, canvas: renderCanvas, areas: renderAreas, area: renderAreaWorkspace, files: renderFiles, metrics: renderMetrics, notices: renderOperationalInbox, systems: renderSystems, skills: renderSkills, procedures: renderProcedures, sources: renderSources, experiments: renderExperiments, routines: renderRoutines, judgments: renderJudgments, cases: renderCases, runs: renderRuns, governance: renderGovernance, health: renderHealth, 'vibe-makers': renderVibeMakers, tools: renderTools, hermes: renderHermes };
+const renderers = { activation: renderActivation, compatibility: renderCompatibility, today: renderToday, tasks: renderTasks, anatomy: renderAnatomy, system: renderSystemWorkspace, canvas: renderCanvas, areas: renderAreas, area: renderAreaWorkspace, files: renderFiles, metrics: renderMetrics, notices: renderOperationalInbox, systems: renderSystems, skills: renderSkills, procedures: renderProcedures, sources: renderSources, experiments: renderExperiments, routines: renderRoutines, judgments: renderJudgments, cases: renderCases, runs: renderRuns, governance: renderGovernance, health: renderHealth, 'vibe-makers': renderVibeMakers, tools: renderTools, hermes: renderHermes, review: renderReview };
 const titles = {
+  review: ['Revisão', 'Responda o que só você decide. Nada vai para o vault antes da sua confirmação.'],
   activation: ['Primeira Missão', 'Ative o Cérebro pelo uso, começando com um trabalho real.'],
   compatibility: ['Compatibilidade do protocolo', 'Migração e aderência ao protocolo — não é um placar de saúde do cérebro.'],
   today: ['Hoje', 'O que pede julgamento e o que já está pronto para trabalhar.'],
@@ -4444,7 +4718,7 @@ const titles = {
 // A que pergunta do operador cada view responde — vira o eyebrow da topbar.
 const viewGroups = {
   activation: 'Ativação',
-  today: 'Operação', notices: 'Operação', judgments: 'Operação', cases: 'Operação', routines: 'Operação', runs: 'Operação',
+  today: 'Operação', review: 'Operação', notices: 'Operação', judgments: 'Operação', cases: 'Operação', routines: 'Operação', runs: 'Operação',
   anatomy: 'Cérebro', skills: 'Cérebro', procedures: 'Cérebro',
   system: 'Sistemas', systems: 'Sistemas',
   files: 'Contexto', metrics: 'Negócio', area: 'Estrutura', canvas: 'Estrutura', areas: 'Estrutura', sources: 'Estrutura', experiments: 'Estrutura',
@@ -4492,8 +4766,8 @@ function renderAreaSwitcher() {
   if (!state.model) return;
   const host = $('#area-switcher');
   if (host) renderMarkup(host, `<p class="nav-group">Áreas responsáveis</p>
-    <button type="button" class="area-pill${state.operatingAreaFilter ? '' : ' active'}" title="Toda a empresa" aria-label="Toda a empresa" data-identity="indigo" aria-pressed="${!state.operatingAreaFilter}" data-operating-area-filter=""><i class="area-identity" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24"><use href="#i-areas"/></svg></i><span>Toda a empresa</span></button>
-    ${state.model.areas.map((area) => `<button type="button" class="area-pill${state.operatingAreaFilter === area.operating_area ? ' active' : ''}" title="${escapeHtml(area.name)}" aria-label="${escapeHtml(area.name)}" data-identity="${identityForKey(area.operating_area)}" aria-pressed="${state.operatingAreaFilter === area.operating_area}" data-operating-area-filter="${escapeHtml(area.operating_area)}"><i class="area-identity" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24"><use href="#i-areas"/></svg></i><span>${escapeHtml(area.name)}</span><b>${area.system_refs.length}</b></button>`).join('')}`);
+    <button type="button" class="area-pill${state.operatingAreaFilter ? '' : ' active'}" title="Toda a empresa" aria-label="Toda a empresa" data-identity="indigo" aria-pressed="${!state.operatingAreaFilter}" data-operating-area-filter=""><i class="area-identity" aria-hidden="true"><svg class="ph-icon"><use href="#ph-map-trifold"/></svg></i><span>Toda a empresa</span></button>
+    ${state.model.areas.map((area) => `<button type="button" class="area-pill${state.operatingAreaFilter === area.operating_area ? ' active' : ''}" title="${escapeHtml(area.name)}" aria-label="${escapeHtml(area.name)}" data-identity="${identityForKey(area.operating_area)}" aria-pressed="${state.operatingAreaFilter === area.operating_area}" data-operating-area-filter="${escapeHtml(area.operating_area)}"><i class="area-identity" aria-hidden="true"><svg class="ph-icon"><use href="#ph-map-trifold"/></svg></i><span>${escapeHtml(area.name)}</span><b>${area.system_refs.length}</b></button>`).join('')}`);
   const mobile = $('#mobile-area-switcher');
   if (mobile) renderMarkup(mobile, `<label for="mobile-operating-area">Área responsável</label><select id="mobile-operating-area"><option value=""${state.operatingAreaFilter ? '' : ' selected'}>Toda a empresa</option>${state.model.areas.map((area) => `<option value="${escapeHtml(area.operating_area)}"${state.operatingAreaFilter === area.operating_area ? ' selected' : ''}>${escapeHtml(area.name)}</option>`).join('')}</select>`);
 }
@@ -4563,20 +4837,25 @@ function render() {
     state.renderedPageContext = pageContext;
   }
   const journey = $('#journey');
-  if (journey) renderMarkup(journey, ['area', 'files', 'metrics', 'notices', 'skills', 'tasks'].includes(state.view) ? '' : renderJourneyCue(state.view, state.model));
+  if (journey) renderMarkup(journey, ['area', 'files', 'metrics', 'notices', 'skills', 'tasks', 'review'].includes(state.view) ? '' : renderJourneyCue(state.view, state.model));
   renderAreaSwitcher();
-  const hidesSummary = ['activation', 'canvas', 'system', 'systems', 'skills', 'vibe-makers', 'tools', 'hermes', 'area', 'areas', 'files', 'metrics', 'notices', 'tasks'].includes(state.view) || state.view === 'anatomy';
+  const hidesSummary = ['activation', 'canvas', 'system', 'systems', 'skills', 'vibe-makers', 'tools', 'hermes', 'area', 'areas', 'files', 'metrics', 'notices', 'tasks', 'review'].includes(state.view) || state.view === 'anatomy';
   renderMarkup($('#summary'), hidesSummary ? '' : state.vaultToday ? vaultSummaryCards(state.vaultToday) : summaryCards());
   if (replay.playing) stopTraceReplay(false);
   if (state.canvas.controller) { state.canvas.controller.destroy(); state.canvas.controller = null; }
-  if (state.canvas.stopParticles) { state.canvas.stopParticles(); state.canvas.stopParticles = null; }
-  $('#content').setAttribute('aria-live', state.view === 'files' ? 'off' : 'polite');
+  $('#content').setAttribute('aria-live', ['files', 'review'].includes(state.view) ? 'off' : 'polite');
+  syncReviewLocation();
+  const keepReview = state.view === 'review' && Boolean($('#review-mount')) && Boolean(state.review.controller) && state.review.mountedKey === JSON.stringify(state.review.key);
+  if (!keepReview) disposeReviewView();
   if (state.view === 'files' && state.library) {
     if (!$('#library-mount')) renderMarkup($('#content'), '<div id="library-mount"><p role="status">Abrindo notas do cérebro…</p></div>');
     void mountLibraryView();
+  } else if (keepReview) {
+    disposeLibraryView();
   } else {
     disposeLibraryView();
     renderMarkup($('#content'), tabstrip() + renderers[state.view]());
+    if (state.view === 'review') void mountReviewView();
   }
   $('#updated-at').textContent = `Estado local · ${fmtDate(state.model.generated_at)}`;
   document.querySelectorAll('[data-count]').forEach((element) => {
@@ -4692,89 +4971,6 @@ function canvasInspector(node) {
 
 function canvasList(graph) {
   return `<table><thead><tr><th>Objeto</th><th>Tipo</th><th>Estado</th><th>Rastro</th></tr></thead><tbody>${graph.nodes.map((node) => `<tr><td><button class="table-action" data-canvas-inspect-node="${escapeHtml(node.id)}">${escapeHtml(node.label)} →</button></td><td>${escapeHtml(label(node.kind))}</td><td>${escapeHtml(label(node.state))}</td><td>${node.actual ? 'Observado' : 'Contrato'}</td></tr>`).join('')}</tbody></table>`;
-}
-
-// Enxame determinístico de partículas orbitando o centro — o núcleo vivo do
-// Cérebro. Nenhum dado envolvido: é ambiente, e respeita reduced-motion.
-function startParticles() {
-  const canvas = $('#canvas-particles');
-  if (!canvas) return;
-  const context = canvas.getContext('2d');
-  const design = Object.fromEntries([
-    'dpr-max', 'count-low', 'count', 'turns', 'inner-radius-min', 'inner-radius-range',
-    'outer-radius-min', 'outer-radius-range', 'motion-base', 'motion-step', 'size-base',
-    'size-step', 'alpha-base', 'alpha-step', 'center-y', 'ellipse-ratio', 'orbit-motion',
-    'orbit-dash', 'orbit-gap', 'orbit-inner-radius', 'orbit-outer-radius',
-    'inner-alpha-max', 'inner-alpha-boost',
-  ].map(name => [name, readDesignNumber(`--particles-${name}`)]));
-  const dpr = Math.min(window.devicePixelRatio || 1, design['dpr-max']);
-  const resize = () => { canvas.width = canvas.clientWidth * dpr; canvas.height = canvas.clientHeight * dpr; };
-  resize();
-  const lowPower = (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4)
-    || (navigator.deviceMemory && navigator.deviceMemory <= 4)
-    || navigator.connection?.saveData;
-  const TOTAL = lowPower ? design['count-low'] : design.count;
-  const particles = Array.from({ length: TOTAL }, (_, index) => ({
-    angle: (index / TOTAL) * Math.PI * 2 * design.turns,
-    radius: index % 3 ? design['inner-radius-min'] + ((index * 17) % 80) / 80 * design['inner-radius-range'] : design['outer-radius-min'] + ((index * 37) % 100) / 100 * design['outer-radius-range'],
-    speed: design['motion-base'] + ((index % 9) * design['motion-step']),
-    size: design['size-base'] + (index % 4) * design['size-step'],
-    colorToken: index % 9 === 0 ? '--particles-primary-color' : index % 13 === 0 ? '--particles-secondary-color' : '--particles-neutral-color',
-    alpha: design['alpha-base'] + (index % 5) * design['alpha-step'],
-  }));
-  let colors;
-  const syncColors = () => { colors = Object.fromEntries(['--particles-primary-color', '--particles-secondary-color', '--particles-neutral-color', '--particles-orbit-color'].map(name => [name, readDesignToken(name)])); };
-  syncColors();
-  window.addEventListener('cerebro:theme-change', syncColors);
-  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let frame = 0;
-  const draw = (time) => {
-    if (canvas.width !== canvas.clientWidth * dpr || canvas.height !== canvas.clientHeight * dpr) resize();
-    const { width, height } = canvas;
-    context.clearRect(0, 0, width, height);
-    const centerX = width / 2;
-    const centerY = height * design['center-y'];
-    const scale = Math.min(width, height);
-    for (const [ringIndex, ringRadius] of [[0, design['orbit-inner-radius']], [1, design['orbit-outer-radius']]]) {
-      context.beginPath();
-      context.setLineDash([design['orbit-dash'] * dpr, design['orbit-gap'] * dpr]);
-      context.lineDashOffset = (time * design['orbit-motion'] * (ringIndex ? -1 : 1)) % 1000;
-      context.ellipse(centerX, centerY, ringRadius * scale, ringRadius * scale * design['ellipse-ratio'], 0, 0, Math.PI * 2);
-      context.strokeStyle = colors['--particles-orbit-color'];
-      context.lineWidth = dpr;
-      context.stroke();
-    }
-    context.setLineDash([]);
-    for (const particle of particles) {
-      const angle = particle.angle + time * particle.speed;
-      const x = centerX + Math.cos(angle) * particle.radius * scale;
-      const y = centerY + Math.sin(angle) * particle.radius * scale * design['ellipse-ratio'];
-      context.beginPath();
-      context.arc(x, y, particle.size * dpr, 0, Math.PI * 2);
-      context.fillStyle = colors[particle.colorToken];
-      context.globalAlpha = particle.radius < design['orbit-inner-radius'] ? Math.min(design['inner-alpha-max'], particle.alpha + design['inner-alpha-boost']) : particle.alpha;
-      context.fill();
-      context.globalAlpha = 1;
-    }
-    if (!reduced) frame = requestAnimationFrame(draw);
-  };
-  const syncVisibility = () => {
-    if (document.visibilityState === 'hidden') {
-      cancelAnimationFrame(frame);
-      frame = 0;
-    } else if (!reduced && !frame) {
-      frame = requestAnimationFrame(draw);
-    }
-  };
-  if (reduced) draw(0); else frame = requestAnimationFrame(draw);
-  window.addEventListener('resize', resize);
-  document.addEventListener('visibilitychange', syncVisibility);
-  state.canvas.stopParticles = () => {
-    cancelAnimationFrame(frame);
-    window.removeEventListener('resize', resize);
-    window.removeEventListener('cerebro:theme-change', syncColors);
-    document.removeEventListener('visibilitychange', syncVisibility);
-  };
 }
 
 // DIRECTORY do conhecimento — como o cérebro está distribuído e o que é mais
@@ -4962,7 +5158,6 @@ function cycleCanvasRef(step) {
 }
 
 async function mountCanvasView() {
-  startParticles();
   if (state.canvas.scope === 'system' && !state.canvas.ref) state.canvas.ref = defaultCanvasSystemRef();
   if (state.canvas.scope === 'run' && !state.canvas.ref) state.canvas.ref = allCanvasExecutions()[0]?.selector_ref;
   const container = $('#operational-canvas');
@@ -5544,7 +5739,7 @@ async function performAction(action) {
     const payload = ['run', 'verify'].includes(action) ? {} : { approved_by: approvedBy, ...(evidenceRef ? { evidence_ref: evidenceRef } : {}) };
     const endpoint = action === 'verify' ? `/api/routines/${routineId}/preflight/verify` : `/api/routines/${routineId}/${action}`;
     const result = await mutate(endpoint, payload);
-    toast(action === 'verify' ? (result.can_run ? 'Requisitos conferidos. A rotina pode ser executada.' : 'Conferência concluída. Veja os requisitos pendentes.') : action === 'run' ? `${label(result.status)} · ${label(result.reason_code)}` : 'Estado canônico atualizado.');
+    toast(action === 'verify' ? (result.can_run ? 'Requisitos conferidos. A rotina pode ser executada.' : 'Conferência concluída. Veja os requisitos pendentes.') : action === 'run' ? `${label(result.status)} · ${label(result.reason_code)}${result.review_errors?.length ? `: ${result.review_errors.slice(0, 3).join('; ')}${result.review_errors.length > 3 ? ` (+${result.review_errors.length - 3})` : ''}` : ''}` : 'Estado canônico atualizado.', result.status === 'completed' ? undefined : 'bad');
     await loadModel();
     if (state.selectedRoutine === routineId && state.routineDrawerVersion === drawerVersion) openDrawer(routineId);
   } catch (error) {
@@ -5556,14 +5751,16 @@ async function performAction(action) {
 }
 
 async function loadModel() {
-  const [model, decisions, vaultToday, procedures, insights] = await Promise.all([
+  const [model, decisions, vaultToday, procedures, insights, reviews] = await Promise.all([
     getJson('/api/console'),
     getJson('/api/decisions').catch(() => null),
     getJson('/api/vault-today').catch(() => null),
     getJson('/api/procedures').catch(() => null),
     getJson('/api/vault-insights').catch(() => null),
+    getJson('/api/review-drafts').catch(() => null),
     loadCases({ renderResult: false }),
   ]);
+  state.review.list = reviews;
   state.vaultToday = vaultToday?.available ? vaultToday : null;
   state.vaultInsights = insights?.available ? insights : null;
   state.procedures.available = Boolean(procedures?.available);
@@ -5578,7 +5775,12 @@ async function loadModel() {
     try { localStorage.setItem('cb-operating-area', ''); } catch { /* preferência local */ }
     if (state.view === 'area') state.view = 'areas';
   }
-  if (!state.initialRouteResolved || (state.view === 'activation' && model.activation.complete)) {
+  const reviewKey = state.initialRouteResolved ? null : reviewKeyFromLocation();
+  if (reviewKey) {
+    state.review.key = reviewKey;
+    state.view = 'review';
+    state.initialRouteResolved = true;
+  } else if (!state.initialRouteResolved || (state.view === 'activation' && model.activation.complete)) {
     state.view = model.activation.complete ? 'today' : 'activation';
     state.initialRouteResolved = true;
   }
@@ -5660,7 +5862,7 @@ document.addEventListener('change', (event) => {
   if (deliveryField) { state.deliveryApplication?.setField(deliveryField.dataset.deliveryField, deliveryField.value); renderDeliveryApplicationSlot(); return; }
   const unread = event.target.closest('[data-inbox-unread]');
   if (unread) {
-    state.inbox.unread = unread.checked;
+    state.inbox.unread = unread.value === 'unread';
     state.inbox.offset = 0;
     state.inbox.loaded = false; state.inbox.loading = false; state.inbox.request++;
     render();
@@ -5771,6 +5973,11 @@ document.addEventListener('click', (event) => {
   const skillOpen = event.target.closest('[data-open-skill]');
   if (skillOpen) { openSkill(skillOpen.dataset.openSkill); return; }
   if (event.target.closest('[data-tools-refresh]')) { void loadTools(true); return; }
+  if (event.target.closest('[data-calendar-refresh]')) { void loadCalendar(true); return; }
+  if (event.target.closest('[data-google-connect]')) { void connectGoogleCalendar(); return; }
+  if (event.target.closest('[data-google-disconnect]')) { state.calendar.confirmDisconnect = true; render(); return; }
+  if (event.target.closest('[data-google-disconnect-cancel]')) { state.calendar.confirmDisconnect = false; render(); return; }
+  if (event.target.closest('[data-google-disconnect-confirm]')) { void disconnectGoogleCalendar(); return; }
   const vibeMakersFilter = event.target.closest('[data-vibe-makers-filter]');
   if (vibeMakersFilter) { state.vibeMakers.filter = vibeMakersFilter.dataset.vibeMakersFilter; render(); return; }
   const vibeMakersOpen = event.target.closest('[data-vibe-makers-open]');
@@ -5842,6 +6049,7 @@ document.addEventListener('click', (event) => {
   if (brainRun) { openBrainRun(brainRun.dataset.openBrainRun); return; }
   const inboxSource = event.target.closest('[data-inbox-source]');
   if (inboxSource) { openOperationalNotice(inboxSource.dataset.inboxSource); return; }
+  if (event.target.closest('[data-inbox-read-all]')) { void markAllOperationalNotices(); return; }
   const inboxRead = event.target.closest('[data-inbox-read]');
   if (inboxRead) { void markOperationalNotice(inboxRead.dataset.inboxRead); return; }
   const inboxPage = event.target.closest('[data-inbox-page]');
@@ -5850,6 +6058,8 @@ document.addEventListener('click', (event) => {
   if (event.target.closest('[data-tasks-retry]')) { state.tasks.notice = ''; void loadTasks(); return; }
   const localFile = event.target.closest('[data-open-local-file]');
   if (localFile) { void openLocalFile(localFile.dataset.openLocalFile); return; }
+  const review = event.target.closest('[data-open-review]');
+  if (review) { openReview(JSON.parse(review.dataset.openReview)); return; }
   const directory = event.target.closest('[data-local-directory]');
   if (directory) {
     state.files.directory = directory.dataset.localDirectory;
@@ -6174,6 +6384,11 @@ function closePalette() {
 }
 
 window.addEventListener('cerebro:close-palette', closePalette);
+window.addEventListener('popstate', () => {
+  const key = reviewKeyFromLocation();
+  if (key) { state.review.key = key; state.view = 'review'; } else if (state.view === 'review') state.view = 'today';
+  render();
+});
 $('#open-palette').addEventListener('click', openPalette);
 $('#palette-backdrop').addEventListener('click', closePalette);
 $('#palette-input').addEventListener('input', (event) => { palette.query = event.target.value; palette.index = 0; paletteRender(); });
@@ -6308,6 +6523,10 @@ try {
   await loadModel();
   void loadTasks();
   void loadAutoImport();
+  // A leitura do servidor vale 10 minutos; a tela relê no mesmo ritmo e no botão Atualizar.
+  showGoogleConnectResult();
+  void loadCalendar();
+  setInterval(() => { void loadCalendar(); }, 600_000);
 } catch (error) {
   renderMarkup($('#content'), empty('Console indisponível', `Não foi possível compilar o estado local: ${label(error.message)}.`));
   toast(label(error.message), 'bad');

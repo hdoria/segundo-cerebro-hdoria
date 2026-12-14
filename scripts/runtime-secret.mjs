@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 import { resolve } from 'node:path';
-import { createSecretProvider, SecretProviderError } from './lib/secret-provider.mjs';
+import { createSecretProvider } from './lib/secret-provider.mjs';
+import { readSecretHidden } from './lib/secret-input.mjs';
 import { ensureBrain } from './lib/system-protocol.mjs';
 
 function fail(message) {
@@ -12,34 +13,6 @@ function fail(message) {
 function option(name) {
   const prefix = `--${name}=`;
   return process.argv.find((arg) => arg.startsWith(prefix))?.slice(prefix.length) || '';
-}
-
-async function readSecretHidden() {
-  if (!process.stdin.isTTY || typeof process.stdin.setRawMode !== 'function') {
-    throw new SecretProviderError('interactive-terminal-required', 'set exige terminal interativo; segredo nunca entra por argumento');
-  }
-  process.stdout.write('Segredo (não será exibido): ');
-  process.stdin.setRawMode(true);
-  process.stdin.resume();
-  process.stdin.setEncoding('utf8');
-  let value = '';
-  try {
-    for await (const chunk of process.stdin) {
-      for (const char of chunk) {
-        if (char === '\u0003') throw new SecretProviderError('cancelled', 'operação cancelada');
-        if (char === '\r' || char === '\n') {
-          process.stdout.write('\n');
-          return value;
-        }
-        if (char === '\u007f') value = value.slice(0, -1);
-        else value += char;
-      }
-    }
-  } finally {
-    process.stdin.setRawMode(false);
-    process.stdin.pause();
-  }
-  return value;
 }
 
 const root = resolve(process.env.CEREBRO_INSTALL_ROOT || process.cwd());

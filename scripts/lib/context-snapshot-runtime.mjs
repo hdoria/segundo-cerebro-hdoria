@@ -413,7 +413,7 @@ function contractFile(root, configured, fallback, id, label) {
   return realPath;
 }
 
-function systemContract(root, systemRef) {
+export function systemContract(root, systemRef) {
   const path = contractFile(
     root,
     layout(root).systemContracts,

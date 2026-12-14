@@ -9,6 +9,7 @@ import {
   renameSync,
   statSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, relative, resolve, sep } from 'node:path';
@@ -18,6 +19,18 @@ import { evaluateRoutineOutput } from './evaluation-runtime.mjs';
 import { createExecutionTracer } from './execution-trace-runtime.mjs';
 import { observeExecutor, runModelExecutor } from './model-executors.mjs';
 import { inspectRoutinePreflight, verifyRoutinePreflight } from './routine-preflight.mjs';
+import {
+  assessReviewOutput,
+  prepareReviewDraft,
+  reviewPreparationInstruction,
+  reviewRevisionInstruction,
+  reviewWindow,
+  reviewWindowApplied,
+} from './review-preparation.mjs';
+import { reviewGateSystem } from './review-application.mjs';
+import {
+  CALENDAR_SOURCE_REF, calendarAccessGranted, loadReviewCalendarEvents, reviewCalendarBlock,
+} from './review-calendar.mjs';
 import {
   createSlotKey,
   completeRoutineMigration,
@@ -319,6 +332,7 @@ export async function runRoutine(root, routineId, {
   mode = null,
   experimentRef = null,
   handoffRefs = [],
+  calendarEvents = loadReviewCalendarEvents,
 } = {}) {
   const { contract } = loadRoutineContract(root, routineId);
   const startedAt = clockValue(clock);
@@ -447,15 +461,31 @@ export async function runRoutine(root, routineId, {
   if (!verified.can_run) return deny(verified.reason_code);
   if (verified.configuration_sha256 !== configurationSha256) return deny('routine-configuration-changed');
 
+  // A workspace-write routine of a System with a human gate runs the prepare
+  // phase instead: read-only executor, a Review Draft, and no vault write.
+  let review = null;
+  try {
+    const system = reviewGateSystem(root, contract);
+    if (system) review = { system, ...reviewWindow(contract, { trigger, scheduledFor: scheduledIso, now: startedAt }) };
+  } catch (error) {
+    return deny(error?.message === 'review-system-contract-invalid' ? error.message : 'review-window-invalid');
+  }
+  if (review && reviewWindowApplied(root, routineId, review.window, review.system)) {
+    return deny('review-window-already-applied');
+  }
+
   const lock = acquireRoutineLock(root, routineId, contract.operations.timeout_seconds, startedAt);
   if (!lock.acquired) return skipConcurrentRun();
 
   try {
-    let destination;
-    try {
-      destination = runDestination(root, contract, runId);
-    } catch (error) {
-      return deny(DESTINATION_REASON_CODES.has(error?.message) ? error.message : 'destination-check-failed');
+    // The prepare phase writes only the private Review Draft, never the declared destination.
+    let destination = null;
+    if (!review) {
+      try {
+        destination = runDestination(root, contract, runId);
+      } catch (error) {
+        return deny(DESTINATION_REASON_CODES.has(error?.message) ? error.message : 'destination-check-failed');
+      }
     }
 
     const access = evaluateRoutineAccess(root, contract, startedAt, secretProvider);
@@ -571,12 +601,36 @@ export async function runRoutine(root, routineId, {
     }
     const governedInputRefs = [...preparation.input_refs, ...runContext.input_refs];
 
+    // A gated routine with a granted calendar read gets the owner's agenda for
+    // the reviewed window and the period ahead. Without it the run goes on.
+    let calendarBlock = '';
+    if (review && calendarAccessGranted(access.results)) {
+      tracer.emit({ stepId: 'calendar', stepType: 'retrieval', state: 'running', sourceRef: CALENDAR_SOURCE_REF });
+      let loaded = null;
+      try {
+        loaded = await calendarEvents(root, { from: new Date(review.window.start), to: new Date(review.expires_at) });
+      } catch { /* Reported as a gap below. */ }
+      if (loaded?.configured && loaded.events.length) {
+        calendarBlock = reviewCalendarBlock(loaded.events, { window: review.window, until: review.expires_at });
+        tracer.emit({
+          stepId: 'calendar', stepType: 'retrieval', state: 'completed', sourceRef: CALENDAR_SOURCE_REF,
+          extensions: { event_count: loaded.events.length, calendar_error_count: loaded.errors.length },
+        });
+      } else {
+        tracer.emit({
+          stepId: 'calendar', stepType: 'retrieval', state: 'gap', sourceRef: CALENDAR_SOURCE_REF,
+          reasonCode: !loaded ? 'calendar-unreachable' : !loaded.configured ? 'calendar-not-configured' : loaded.errors.length ? 'calendar-unreachable' : 'calendar-empty',
+        });
+      }
+    }
+
     let prompt;
     try {
       const promptRef = safeRelativePath(root, contract.context.prompt_ref, { mustExist: true });
       const canonicalPrompt = readFileSync(resolve(root, promptRef), 'utf8');
       if (!canonicalPrompt.trim()) return deny('prompt-empty', access.receipt_refs);
-      prompt = `${ROUTINE_EXECUTION_ENVELOPE}${canonicalPrompt}${supplementalPrompt}`;
+      prompt = `${ROUTINE_EXECUTION_ENVELOPE}${canonicalPrompt}${supplementalPrompt}${calendarBlock}`
+        + (review ? reviewPreparationInstruction(review.system) : '');
     } catch {
       return deny('prompt-read-failed', access.receipt_refs);
     }
@@ -607,7 +661,7 @@ export async function runRoutine(root, routineId, {
     });
     for (let attempt = 1; attempt <= contract.operations.retry.max_attempts; attempt += 1) {
       attempts = attempt;
-      execution = runModelExecutor(executorBinding, contract, prompt, {
+      execution = runModelExecutor(executorBinding, review ? { ...contract, permission_mode: 'read-only' } : contract, prompt, {
         spawn, env, outputTempPath,
       });
       if (execution.ok) break;
@@ -674,55 +728,121 @@ export async function runRoutine(root, routineId, {
     });
 
     tracer.emit({ stepId: 'output', stepType: 'output', state: 'running' });
-    try {
-      writePrivateOutput(destination.absolute, execution.output);
-    } catch {
-      tracer.emit({
-        stepId: 'output', stepType: 'output', state: 'failed', reasonCode: 'destination-write-failed',
-      });
-      const recorded = recordTerminal(root, contract, binding, {
-        ...base, attempts, status: 'failed', reasonCode: 'destination-write-failed',
-        completedAt: clockValue(clock), accessReceiptRefs: access.receipt_refs,
-        preparationInputRefs: governedInputRefs,
-      });
-      traceTerminal('failed', 'destination-write-failed');
-      return { status: 'failed', receipt: recorded.value, receipt_ref: recorded.ref };
-    }
-    tracer.emit({
-      stepId: 'output', stepType: 'output', state: 'completed', outputRefs: [destination.ref],
-    });
-
-    let evaluation;
-    tracer.emit({
-      stepId: 'eval', stepType: 'eval',
-      state: contract.extensions?.evaluation ? 'running' : 'pending',
-      reasonCode: contract.extensions?.evaluation ? null : 'evaluation-not-declared',
-    });
-    try {
-      evaluation = evaluateRoutineOutput(root, contract, runContext, destination.ref);
-    } catch (error) {
-      const reasonCode = error instanceof Error ? error.message : 'evaluation-failed';
-      tracer.emit({ stepId: 'eval', stepType: 'eval', state: 'failed', reasonCode });
-      const recorded = recordTerminal(root, contract, binding, {
-        ...base, attempts, status: 'failed', reasonCode,
-        completedAt: clockValue(clock), outputRef: destination.ref,
-        accessReceiptRefs: access.receipt_refs,
-        preparationInputRefs: governedInputRefs,
-      });
-      traceTerminal('failed', reasonCode, [destination.ref]);
-      return { status: 'failed', receipt: recorded.value, receipt_ref: recorded.ref };
-    }
-    if (evaluation.status === 'completed') {
-      tracer.emit({
-        stepId: 'eval', stepType: 'eval', state: evaluation.passed ? 'completed' : 'failed',
-        reasonCode: evaluation.passed ? null : 'evaluation-gate-failed',
-        inputRefs: evaluation.input_refs,
-        evidenceRef: evaluation.evidence_ref,
-        extensions: {
-          evaluator_ref: evaluation.evaluator_ref,
-          gate_results: evaluation.gate_results,
+    let outputRef;
+    let evaluation = null;
+    let completedReasonCode;
+    if (review) {
+      const preparation = {
+        system: review.system,
+        draftId: `review-draft-${randomUUID()}`,
+        origin: {
+          routine_id: contract.routine_id,
+          routine_version: contract.version,
+          run_id: runId,
+          system_id: review.system.system_id,
+          system_version: review.system.version,
+          window: review.window,
+          prepared_at: clockValue(clock).toISOString(),
+          expires_at: review.expires_at,
         },
+      };
+      // One revision pass when the answer is invalid or would leave the owner
+      // with empty boxes. The revised answer wins unless it breaks a valid one.
+      let reviewOutput = execution.output;
+      const first = assessReviewOutput(root, reviewOutput, preparation);
+      if (!first.valid || first.revise) {
+        // The revision is a second full model call: renew the lock so a run
+        // started meanwhile does not take it for stale.
+        try { utimesSync(lock.path, new Date(), new Date()); } catch { /* A missing lock is handled on release. */ }
+        tracer.emit({
+          stepId: 'model-revision', stepType: 'model', state: 'running', parentStepId: 'output',
+          modelRef: contract.executor.requested_model, assurance: 'requested-not-verified',
+          extensions: { adapter: binding.adapter, problem_count: first.problems.length },
+        });
+        const revised = runModelExecutor(executorBinding, { ...contract, permission_mode: 'read-only' },
+          prompt + reviewRevisionInstruction(reviewOutput, first.problems), { spawn, env, outputTempPath });
+        const second = revised.ok ? assessReviewOutput(root, revised.output, preparation) : null;
+        const better = second && (first.valid ? second.valid && second.problems.length < first.problems.length : true);
+        if (better) reviewOutput = revised.output;
+        tracer.emit({
+          stepId: 'model-revision', stepType: 'model', state: revised.ok ? 'completed' : 'failed', parentStepId: 'output',
+          modelRef: contract.executor.requested_model, assurance: 'requested-not-verified',
+          ...(revised.ok ? {} : { reasonCode: revised.reason_code }),
+          extensions: { adapter: binding.adapter, adopted: reviewOutput !== execution.output, remaining_problems: second?.problems.length ?? null },
+        });
+      }
+      const prepared = prepareReviewDraft(root, reviewOutput, preparation);
+      if (!prepared.ok) {
+        tracer.emit({
+          stepId: 'output', stepType: 'output', state: 'failed', reasonCode: prepared.reason_code,
+        });
+        const recorded = recordTerminal(root, contract, binding, {
+          ...base, attempts, status: 'failed', reasonCode: prepared.reason_code,
+          completedAt: clockValue(clock), accessReceiptRefs: access.receipt_refs,
+          preparationInputRefs: governedInputRefs,
+        });
+        traceTerminal('failed', prepared.reason_code);
+        return {
+          status: 'failed', receipt: recorded.value, receipt_ref: recorded.ref, review_errors: prepared.errors,
+        };
+      }
+      outputRef = referencePath(root, prepared.path);
+      completedReasonCode = 'review-draft-prepared';
+      tracer.emit({ stepId: 'output', stepType: 'output', state: 'completed', outputRefs: [outputRef] });
+    } else {
+      try {
+        writePrivateOutput(destination.absolute, execution.output);
+      } catch {
+        tracer.emit({
+          stepId: 'output', stepType: 'output', state: 'failed', reasonCode: 'destination-write-failed',
+        });
+        const recorded = recordTerminal(root, contract, binding, {
+          ...base, attempts, status: 'failed', reasonCode: 'destination-write-failed',
+          completedAt: clockValue(clock), accessReceiptRefs: access.receipt_refs,
+          preparationInputRefs: governedInputRefs,
+        });
+        traceTerminal('failed', 'destination-write-failed');
+        return { status: 'failed', receipt: recorded.value, receipt_ref: recorded.ref };
+      }
+      outputRef = destination.ref;
+      tracer.emit({
+        stepId: 'output', stepType: 'output', state: 'completed', outputRefs: [outputRef],
       });
+
+      tracer.emit({
+        stepId: 'eval', stepType: 'eval',
+        state: contract.extensions?.evaluation ? 'running' : 'pending',
+        reasonCode: contract.extensions?.evaluation ? null : 'evaluation-not-declared',
+      });
+      try {
+        evaluation = evaluateRoutineOutput(root, contract, runContext, outputRef);
+      } catch (error) {
+        const reasonCode = error instanceof Error ? error.message : 'evaluation-failed';
+        tracer.emit({ stepId: 'eval', stepType: 'eval', state: 'failed', reasonCode });
+        const recorded = recordTerminal(root, contract, binding, {
+          ...base, attempts, status: 'failed', reasonCode,
+          completedAt: clockValue(clock), outputRef,
+          accessReceiptRefs: access.receipt_refs,
+          preparationInputRefs: governedInputRefs,
+        });
+        traceTerminal('failed', reasonCode, [outputRef]);
+        return { status: 'failed', receipt: recorded.value, receipt_ref: recorded.ref };
+      }
+      if (evaluation.status === 'completed') {
+        tracer.emit({
+          stepId: 'eval', stepType: 'eval', state: evaluation.passed ? 'completed' : 'failed',
+          reasonCode: evaluation.passed ? null : 'evaluation-gate-failed',
+          inputRefs: evaluation.input_refs,
+          evidenceRef: evaluation.evidence_ref,
+          extensions: {
+            evaluator_ref: evaluation.evaluator_ref,
+            gate_results: evaluation.gate_results,
+          },
+        });
+      }
+      completedReasonCode = evaluation.status === 'completed'
+        ? evaluation.passed ? 'evaluation-passed' : 'evaluation-gate-failed'
+        : 'executor-completed';
     }
 
     const completedAt = clockValue(clock);
@@ -732,7 +852,7 @@ export async function runRoutine(root, routineId, {
         receiptId,
         startedAt,
         completedAt,
-        outputRef: destination.ref,
+        outputRef,
         accessReceiptRefs: access.receipt_refs,
         correctionRef: supplementalInputRefs.find((ref) => ref.startsWith('judgment-receipt:')) || null,
         evaluation,
@@ -746,29 +866,26 @@ export async function runRoutine(root, routineId, {
     } catch {
       const recorded = recordTerminal(root, contract, binding, {
         ...base, attempts, status: 'failed', reasonCode: 'context-record-failed',
-        completedAt, outputRef: destination.ref,
+        completedAt, outputRef,
         accessReceiptRefs: access.receipt_refs,
         preparationInputRefs: governedInputRefs,
       });
-      traceTerminal('failed', 'context-record-failed', [destination.ref]);
+      traceTerminal('failed', 'context-record-failed', [outputRef]);
       return { status: 'failed', receipt: recorded.value, receipt_ref: recorded.ref };
     }
 
     tracer.emit({
       stepId: 'judgment', stepType: 'judgment', state: 'pending',
-      inputRefs: [destination.ref], reasonCode: 'human-decision-pending',
+      inputRefs: [outputRef], reasonCode: review ? 'review-session-pending' : 'human-decision-pending',
     });
 
     const recorded = recordTerminal(root, contract, binding, {
-      ...base, attempts, status: 'completed',
-      reasonCode: evaluation?.status === 'completed'
-        ? evaluation.passed ? 'evaluation-passed' : 'evaluation-gate-failed'
-        : 'executor-completed',
-      completedAt, outputRef: destination.ref,
+      ...base, attempts, status: 'completed', reasonCode: completedReasonCode,
+      completedAt, outputRef,
       accessReceiptRefs: access.receipt_refs,
       preparationInputRefs: governedInputRefs,
     });
-    traceTerminal('completed', recorded.value.reason_code, [destination.ref]);
+    traceTerminal('completed', recorded.value.reason_code, [outputRef]);
     return { status: 'completed', receipt: recorded.value, receipt_ref: recorded.ref };
   } finally {
     releaseRoutineLock(lock);

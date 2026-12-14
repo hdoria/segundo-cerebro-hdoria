@@ -9,7 +9,7 @@ const loading = app.slice(app.indexOf('async function loadModel('), app.indexOf(
 for (const status of ['running', 'awaiting-confirmation', 'idle', 'completed', 'error']) {
   const timers = [];
   const state = {
-    view: 'hermes', initialRouteResolved: true, procedures: {}, skills: {}, vibeMakers: {}, runs: {},
+    view: 'hermes', initialRouteResolved: true, procedures: {}, skills: {}, vibeMakers: {}, runs: {}, review: {},
     model: { hermes: { activation: { action: { status } } } },
   };
   let failPoll = false;

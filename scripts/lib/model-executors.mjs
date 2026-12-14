@@ -153,6 +153,9 @@ function claudeArgs(binding, routine) {
     '--input-format', 'text',
     '--output-format', 'json',
     '--no-session-persistence',
+    // A routine reaches data through its grants, never through the owner's MCP servers; loading
+    // their tool definitions headless can also exceed the context window before the first turn.
+    '--strict-mcp-config',
     ...(routine.executor.requested_model === 'padrao-da-conta' ? [] : ['--model', routine.executor.requested_model]),
     '--effort', routine.executor.reasoning_effort,
     '--permission-mode', permissionMode,

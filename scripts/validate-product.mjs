@@ -18,6 +18,8 @@ import {
   validateRoutineRunReceipt,
 } from './lib/routine-protocol.mjs';
 import { validateJudgmentReceipt } from './lib/judgment-protocol.mjs';
+import { validateReviewDraft } from './lib/review-draft.mjs';
+import { validateReviewApplicationReceipt } from './lib/review-application.mjs';
 import { validateDecisionCaseReceipt } from './lib/decision-case.mjs';
 import {
   validateCorrectionRunReceipt,
@@ -55,6 +57,8 @@ const required = [
   'protocol/routine-migration.schema.json',
   'protocol/collector-binding.schema.json',
   'protocol/judgment-receipt.schema.json',
+  'protocol/review-draft.schema.json',
+  'protocol/review-application-receipt.schema.json',
   'protocol/decision-case-receipt.schema.json',
   'protocol/correction-run-receipt.schema.json',
   'protocol/learning-candidate.schema.json',
@@ -76,6 +80,8 @@ const required = [
   'protocol/examples/routine-migration.v1.json',
   'protocol/examples/collector-binding.v1.json',
   'protocol/examples/judgment-receipt.v1.json',
+  'protocol/examples/review-draft.v1.json',
+  'protocol/examples/review-application-receipt.v1.json',
   'protocol/examples/decision-case-receipt.v1.json',
   'protocol/examples/correction-run-receipt.v1.json',
   'protocol/examples/learning-candidate.v1.json',
@@ -171,6 +177,11 @@ const required = [
   'scripts/test-graph-read-model.mjs',
   'scripts/test-canvas-layout-readability.mjs',
   'scripts/test-judgment-protocol.mjs',
+  'scripts/lib/review-draft.mjs', 'scripts/test-review-draft.mjs',
+  'scripts/lib/review-preparation.mjs', 'scripts/test-review-preparation.mjs',
+  'scripts/lib/review-session.mjs', 'scripts/test-console-review-session.mjs', 'tests/fixtures/review-session/build.mjs',
+  'console/ui/review-session.jsx', 'console/ui/review-session-state.js', 'console/review-session.bundle.js', 'console/review-session.css', 'scripts/test-review-session-ui.mjs',
+  'scripts/lib/review-application.mjs', 'scripts/test-review-application.mjs', 'scripts/test-console-review-application.mjs',
   'scripts/lib/judgment-evidence.mjs', 'scripts/lib/judgment-origin.mjs',
   'scripts/test-judgment-evidence.mjs',
   'scripts/lib/delivery-application.mjs', 'scripts/lib/routine-preflight.mjs',
@@ -252,6 +263,8 @@ for (const [label, path, validate] of [
   ['example routine migration v1', 'protocol/examples/routine-migration.v1.json', validateRoutineMigration],
   ['example collector binding v1', 'protocol/examples/collector-binding.v1.json', validateCollectorBinding],
   ['example judgment receipt v1', 'protocol/examples/judgment-receipt.v1.json', validateJudgmentReceipt],
+  ['example review draft v1', 'protocol/examples/review-draft.v1.json', validateReviewDraft],
+  ['example review application receipt v1', 'protocol/examples/review-application-receipt.v1.json', validateReviewApplicationReceipt],
   ['example decision case receipt v1', 'protocol/examples/decision-case-receipt.v1.json', validateDecisionCaseReceipt],
   ['example correction receipt v1', 'protocol/examples/correction-run-receipt.v1.json', validateCorrectionRunReceipt],
   ['example learning candidate v1', 'protocol/examples/learning-candidate.v1.json', validateLearningCandidate],
@@ -685,7 +698,7 @@ for (const key of [
   'experienceManifests',
   'accessGrants', 'accessReceipts', 'runLedger', 'learningRegister',
   'routineContracts', 'executorBindings', 'routineReceipts', 'routineState', 'routineOutputs',
-  'routineJudgments',
+  'routineJudgments', 'reviewDrafts',
   'routineCorrections', 'learningCandidates',
   'executionTraces', 'canvasLayouts',
   'experimentContracts', 'experimentStates',

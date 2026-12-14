@@ -77,3 +77,8 @@ sistemas/outros-instalados/*/workspace/
 sistemas/outros-instalados/*/releases/
 sistemas/outros-instalados/.community-stage-*/
 sistemas/outros-instalados/.*.install.lock
+
+# client OAuth do app Métis: fica só na máquina enquanto o app está em teste no Google.
+# Sem ele, o botão de conectar a agenda não aparece. Para desenvolver, use
+# CEREBRO_GOOGLE_CLIENT_ID e CEREBRO_GOOGLE_CLIENT_SECRET.
+conexoes/google-oauth.json

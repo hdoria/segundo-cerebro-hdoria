@@ -27,10 +27,11 @@ import {
   siWhatsapp,
 } from 'simple-icons';
 import {
+  areaHullMembers,
   operationalPositions,
   readableViewportPlan,
 } from './canvas-layout-policy.js';
-import { readDesignToken, readDesignNumber } from './design/tokens.js';
+import { readDesignToken, readDesignNumber, identityForKey } from './design/tokens.js';
 
 // CSS is the single value authority, including renderer geometry and motion.
 const token = readDesignToken;
@@ -153,21 +154,23 @@ function nodeSize(datum) {
   return [number(`--canvas-node-${scale}-width`), number(`--canvas-node-${scale}-height`)];
 }
 
+const areaIdentity = (areaNodeId) => identityForKey(areaNodeId.replace(/^area:/, ''));
+
 function nodeMarkup(datum) {
   const node = datum.data;
   const kind = KIND_LABEL[node.kind] || node.kind;
   const state = STATE_LABEL[node.state] || node.state;
   const trace = node.actual ? '<span class="brain-node-trace">REAL</span>' : '';
-  return `<div class="brain-node brain-node--${escapeHtml(node.kind)} brain-node--state-${escapeHtml(node.state)}${node.actual ? ' is-actual' : ''}" data-node-id="${escapeHtml(node.id)}" title="${escapeHtml(node.label)} — ${escapeHtml(kind)} · ${escapeHtml(state)}">
+  const identity = node.kind === 'area' ? ` data-identity="${areaIdentity(node.id)}"` : '';
+  return `<div class="brain-node brain-node--${escapeHtml(node.kind)} brain-node--state-${escapeHtml(node.state)}${node.actual ? ' is-actual' : ''}" data-node-id="${escapeHtml(node.id)}"${identity} title="${escapeHtml(node.label)} — ${escapeHtml(kind)} · ${escapeHtml(state)}">
     <span class="brain-node-ring"><span class="brain-node-icon"><img src="${nodeIcon(node)}" alt="" /></span>${trace}<i class="brain-node-state"></i></span>
     <span class="brain-node-copy"><strong>${escapeHtml(node.label)}</strong></span>
   </div>`;
 }
 
 function brainPositions(model) {
-  // Mandala radial: fontes (casas de verdade) no coração, sistemas no anel
-  // médio agrupados por área, áreas como hubs externos, rotinas penduradas.
-  // As arestas sistema→fonte convergem para o centro — o desenho é o leque.
+  // Fontes no centro. Cada Área vira um aglomerado compacto (Área no meio, seus Sistemas e
+  // Rotinas em espiral à volta) num anel externo, para o contorno da Área cobrir só o que é dela.
   const positions = {};
   const areas = model.nodes.filter((node) => node.kind === 'area');
   const systems = model.nodes.filter((node) => node.kind === 'system');
@@ -182,53 +185,50 @@ function brainPositions(model) {
     .map((edge) => [edge.target, edge.source]));
 
   const TAU = Math.PI * 2;
+  const GOLDEN = Math.PI * (3 - Math.sqrt(5));
   const SQUASH = number('--canvas-brain-squash');
   const at = (radius, angle) => ({ x: Math.cos(angle) * radius, y: Math.sin(angle) * radius * SQUASH });
   const radius = (kind) => number(`--canvas-brain-radius-${kind}`);
+  const spacing = number('--canvas-brain-cluster-spacing');
+  const gap = number('--canvas-brain-cluster-gap');
 
   sources.forEach((source, index) => {
     positions[source.id] = at(radius('source'), -Math.PI / 2 + (index / Math.max(1, sources.length)) * TAU);
   });
 
-  const areaOrder = [...areas.map((area) => area.id), null];
-  const grouped = areaOrder.flatMap((areaId) => systems.filter((system) => (areaBySystem.get(system.id) || null) === areaId));
-  const systemAngle = new Map();
-  grouped.forEach((system, index) => {
-    const angle = -Math.PI / 2 + (index / Math.max(1, grouped.length)) * TAU;
-    systemAngle.set(system.id, angle);
-    positions[system.id] = at(radius('system'), angle);
+  const clusters = [...areas, null].map((area) => {
+    const areaId = area?.id || null;
+    const items = systems
+      .filter((system) => (areaBySystem.get(system.id) || null) === areaId)
+      .flatMap((system) => [system, ...routines.filter((routine) => systemByRoutine.get(routine.id) === system.id)]);
+    return { area, items, reach: spacing * Math.sqrt(items.length + 1) };
+  }).filter((cluster) => cluster.area || cluster.items.length);
+
+  const widths = clusters.map((cluster) => (2 * cluster.reach) + gap);
+  const total = widths.reduce((sum, width) => sum + width, 0);
+  const widest = Math.max(0, ...clusters.map((cluster) => cluster.reach));
+  const ring = Math.max(radius('area'), radius('source') + gap + widest, total / TAU);
+  let cursor = -Math.PI / 2 - ((widths[0] || 0) / total) * Math.PI;
+  clusters.forEach((cluster, index) => {
+    const share = (widths[index] / total) * TAU;
+    const angle = cursor + share / 2;
+    cursor += share;
+    const center = at(ring, angle);
+    if (cluster.area) positions[cluster.area.id] = center;
+    cluster.items.forEach((item, order) => {
+      const step = order + 1;
+      const turn = angle + (step * GOLDEN);
+      positions[item.id] = {
+        x: center.x + Math.cos(turn) * spacing * Math.sqrt(step),
+        y: center.y + Math.sin(turn) * spacing * Math.sqrt(step),
+      };
+    });
   });
 
-  const areaAngles = [];
-  const emptyAreas = [];
-  areas.forEach((area) => {
-    const owned = grouped.filter((system) => areaBySystem.get(system.id) === area.id);
-    if (!owned.length) return emptyAreas.push(area);
-    const angle = owned.reduce((sum, system) => sum + systemAngle.get(system.id), 0) / owned.length;
-    areaAngles.push(angle);
-    positions[area.id] = at(radius('area'), angle);
-  });
-  // Área sem Sistema não tem ângulo próprio: ocupa o meio do maior vão livre do anel,
-  // para nunca cair em cima de outra Área.
-  emptyAreas.forEach((area) => {
-    const taken = areaAngles.map((angle) => ((angle % TAU) + TAU) % TAU).sort((a, b) => a - b);
-    let angle = -Math.PI / 2;
-    if (taken.length) {
-      let widest = -1;
-      taken.forEach((start, index) => {
-        const gap = (index + 1 < taken.length ? taken[index + 1] : taken[0] + TAU) - start;
-        if (gap > widest) { widest = gap; angle = start + gap / 2; }
-      });
-    }
-    areaAngles.push(angle);
-    positions[area.id] = at(radius('area'), angle);
-  });
-
-  routines.forEach((routine, index) => {
-    const angle = systemAngle.get(systemByRoutine.get(routine.id));
-    positions[routine.id] = angle === undefined
-      ? at(radius('orphan'), -Math.PI / 2 + (index / Math.max(1, routines.length)) * TAU)
-      : at(radius('routine'), angle + number('--canvas-brain-routine-angle'));
+  const outer = ring + widest + gap;
+  const loose = routines.filter((routine) => !positions[routine.id]);
+  loose.forEach((routine, index) => {
+    positions[routine.id] = at(outer, -Math.PI / 2 + (index / Math.max(1, loose.length)) * TAU);
   });
 
   handoffs.forEach((handoff, index) => {
@@ -241,7 +241,7 @@ function brainPositions(model) {
       ? { x: ((left.x + right.x) / 2) * inset,
         y: (((left.y + right.y) / 2) * inset)
           + ((index % number('--canvas-brain-handoff-lanes')) * number('--canvas-brain-handoff-stack-gap')) }
-      : at(radius('handoff'), (index / Math.max(1, handoffs.length)) * TAU);
+      : at(outer + gap, (index / Math.max(1, handoffs.length)) * TAU);
   });
   return positions;
 }
@@ -289,8 +289,41 @@ function edgeDash(datum, model) {
   return [number(`--canvas-dash-${state}-on`), number(`--canvas-dash-${state}-off`)];
 }
 
+const IDENTITY_TOKEN = {
+  indigo: '--accent-indigo', blue: '--blue', violet: '--violet', teal: '--teal',
+  rose: '--rose', orange: '--orange', green: '--green',
+};
+
+// One soft hull per Area, tinted with the identity the Console uses for that Area elsewhere.
+function hullPlugins(model) {
+  if (model.graph_type !== 'brain') return [];
+  const style = {
+    padding: number('--canvas-hull-padding'),
+    corner: 'rounded',
+    fillOpacity: number('--canvas-hull-fill-opacity'),
+    strokeOpacity: number('--canvas-hull-stroke-opacity'),
+    lineWidth: number('--canvas-hull-stroke-width'),
+    zIndex: -1,
+  };
+  return [...areaHullMembers(model)].map(([areaId, members]) => {
+    const color = token(IDENTITY_TOKEN[areaIdentity(areaId)]);
+    return { ...style, key: `hull:${areaId}`, type: 'hull', members, fill: color, stroke: color };
+  });
+}
+
+// Source edges stay quiet until focus reaches one of their endpoints.
+function latentEdgeIds(model) {
+  if (model.graph_type !== 'brain') return new Set();
+  const sourceIds = new Set(model.nodes.filter((node) => node.kind === 'source').map((node) => node.id));
+  return new Set(model.edges
+    .filter((edge) => !edge.actual && (sourceIds.has(edge.source) || sourceIds.has(edge.target)))
+    .map((edge) => edge.id));
+}
+
 function rendererAppearance(model, reducedMotion) {
+  const latent = latentEdgeIds(model);
   return {
+    plugins: hullPlugins(model),
     // G6 5.1's updateCanvas does not update background after creation. Keep its
     // layer transparent; the CSS viewport owns the theme-responsive surface.
     background: token('--canvas-fill'),
@@ -322,7 +355,9 @@ function rendererAppearance(model, reducedMotion) {
       style: {
         stroke: (datum) => datum.data.actual ? token('--run') : token('--text-3'),
         lineWidth: (datum) => datum.data.actual ? number('--canvas-edge-width-actual') : number('--canvas-edge-width'),
-        opacity: (datum) => datum.data.actual ? number('--canvas-opacity-edge-actual') : number(`--canvas-opacity-edge-${model.graph_type === 'brain' ? 'brain' : 'default'}`),
+        opacity: (datum) => datum.data.actual ? number('--canvas-opacity-edge-actual')
+          : latent.has(datum.id) ? number('--canvas-opacity-edge-brain-latent')
+            : number(`--canvas-opacity-edge-${model.graph_type === 'brain' ? 'brain' : 'default'}`),
         lineDash: (datum) => edgeDash(datum, model),
         endArrow: (datum) => datum.data.actual || model.graph_type !== 'brain',
         cursor: 'pointer',
@@ -378,6 +413,7 @@ export async function mountOperationalCanvas({
       element.classList.remove('is-focused', 'is-neighbor', 'is-dimmed');
     }
   };
+  const latentEdges = latentEdgeIds(model);
   let destroyed = false;
   let entireMap = false;
   let resizeFrame = null;
@@ -440,7 +476,7 @@ export async function mountOperationalCanvas({
     for (const edge of model.edges) {
       states[edge.id] = [
         ...(edge.actual ? ['actual'] : []),
-        relatedEdgeIds.has(edge.id) ? 'neighbor' : 'inactive',
+        ...(relatedEdgeIds.has(edge.id) ? ['neighbor'] : latentEdges.has(edge.id) ? [] : ['inactive']),
       ];
     }
     clearDomFocus();
@@ -487,7 +523,10 @@ export async function mountOperationalCanvas({
       themeRefresh = themeRefresh.then(async () => {
         if (destroyed) return;
         try {
-          graph.setOptions(rendererAppearance(model, motionPreference?.matches));
+          const appearance = rendererAppearance(model, motionPreference?.matches);
+          graph.setOptions(appearance);
+          // The hull plugin only repaints on render, so push the new paint explicitly.
+          for (const { key } of appearance.plugins) graph.getPluginInstance(key)?.updateMember((members) => members);
           await graph.draw();
         } catch (error) {
           // A workspace change may destroy G6 while its transition settles.

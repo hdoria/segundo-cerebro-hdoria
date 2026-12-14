@@ -74,6 +74,7 @@ palavra solta.
 | Pré-registro | A região selada do Experimento, congelada antes da mudança, com gargalo, baseline, hipótese, métrica, guardrail, janela e regra de decisão. Depois do congelamento, só emenda. |
 | Primeira Missão | A tela de ativação do Console, onde o Cérebro é ativado por um trabalho real. Enquanto a reutilização não for provada, o recibo dela fica pendente. |
 | Primeira vitória (A2) | O momento em que a pessoa confirma que usaria ou usou o output na operação real. Run aprovado, sozinho, não conta. |
+| Rascunho de revisão | A proposta privada que uma Rotina com gate humano prepara: notas lidas com hash, mudanças com motivo e evidência, perguntas ao dono e as respostas dele. Mora em `.cerebro/runtime/review-drafts/`, e nada dele chega ao vault antes da confirmação na sessão do Console. |
 | Recibo | O registro local do que aconteceu numa execução, com referências de Fonte e output e sem conteúdo privado nem segredo. Fica em `operacao/execucoes/<run-id>.md`. |
 | Régua | O critério que decide se o resultado presta, escrito antes do dado. Cada Sistema tem a sua em `evals.md`, e a do `/teste` tem três posições: em branco, estagiário, sócio. |
 | Release | A unidade distribuível de um Sistema, com versão, canal, compatibilidade mínima e estado de publicação. Linha em catálogo ou pacote no repositório não prova release acessível. |

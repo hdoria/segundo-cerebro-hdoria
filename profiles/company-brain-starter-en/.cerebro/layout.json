@@ -23,6 +23,7 @@
   "routineState": ".cerebro/runtime/routines",
   "routineOutputs": ".cerebro/runtime/outputs/routines",
   "routineJudgments": ".cerebro/runtime/judgments",
+  "reviewDrafts": ".cerebro/runtime/review-drafts",
   "routineCorrections": ".cerebro/runtime/corrections",
   "learningCandidates": ".cerebro/runtime/learning-candidates",
   "contextArtifacts": ".cerebro/runtime/context-artifacts",

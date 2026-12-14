@@ -26,6 +26,7 @@
     "@platejs/table": "53.0.9",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
+    "ical.js": "2.2.1",
     "lucide-react": "1.60.0",
     "platejs": "53.3.18",
     "radix-ui": "1.8.1",

@@ -47,6 +47,15 @@ try {
   write('hot.md', note('type: Note', '# Hot\n\n- Fechar Projeto Fictício Gama\n- Preparar demonstração fictícia'));
   assert.deepEqual(vaultToday(root, config, { now }).focus, { ref: 'hot.md', items: ['Fechar Projeto Fictício Gama', 'Preparar demonstração fictícia'] }, 'hot.md tem prioridade');
 
+  const previousTz = process.env.TZ;
+  process.env.TZ = 'America/Sao_Paulo';
+  try {
+    assert.equal(vaultToday(root, config, { now: new Date('2035-10-01T01:00:00Z') }).today, '2035-09-30',
+      'às 22h em São Paulo ainda é o mesmo dia, mesmo com a data UTC já no seguinte');
+  } finally {
+    if (previousTz === undefined) delete process.env.TZ; else process.env.TZ = previousTz;
+  }
+
   assert.equal(vaultToday(root, undefined).available, false, 'sem a chave vault, o modo fica desligado');
   const escaped = vaultToday(root, { ...config, projects: '../', focus: ['../../etc/hosts'] }, { now });
   assert.equal(escaped.projects.active, 0, 'pasta fora do Cérebro é ignorada');

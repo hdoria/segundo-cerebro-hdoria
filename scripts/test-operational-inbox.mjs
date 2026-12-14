@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 const api = await import('./lib/operational-inbox.mjs').catch((error) => { if (error.code === 'ERR_MODULE_NOT_FOUND') return {}; throw error; });
 assert.equal(typeof api.operationalInbox, 'function', 'operational inbox projection must exist');
-const { operationalInbox, markOperationalNoticeRead } = api;
+const { operationalInbox, markOperationalNoticeRead, markOperationalNoticesRead } = api;
 const root = mkdtempSync(join(realpathSync(tmpdir()), 'inbox-unit-'));
 const outside = mkdtempSync(join(realpathSync(tmpdir()), 'inbox-outside-'));
 const stateRef = '.cerebro/runtime/console-inbox-read.json';
@@ -56,6 +56,15 @@ try {
   const replayReceipt = baseModel();
   replayReceipt.run_records[0].mode = 'replay';
   assert.equal(operationalInbox(root, { model: replayReceipt, decisions }).total, 3, 'receipt simulation is resolved through the real projected run_record_ref field');
+  // A failure the routine overcame later is no longer pending; one after the last success still is.
+  const recovered = baseModel();
+  recovered.routines[0].receipts.push({ receipt_id: 'completed-later', status: 'completed', completed_at: '2026-10-21T12:00:00Z' });
+  assert.equal(operationalInbox(root, { model: recovered, decisions }).notices.some((n) => n.evidence_ref === 'routine-receipt:failed-one'), false, 'a later success resolves the failure');
+  recovered.routines[0].receipts.push({ receipt_id: 'failed-again', status: 'failed', completed_at: '2026-10-22T12:00:00Z' });
+  assert.equal(operationalInbox(root, { model: recovered, decisions }).notices.some((n) => n.evidence_ref === 'routine-receipt:failed-again'), true, 'a failure after the last success stays');
+  const simulatedSuccess = baseModel();
+  simulatedSuccess.routines[0].receipts.push({ receipt_id: 'simulated-ok', status: 'completed', completed_at: '2026-10-21T12:00:00Z', mode: 'simulation' });
+  assert.equal(operationalInbox(root, { model: simulatedSuccess, decisions }).notices.some((n) => n.evidence_ref === 'routine-receipt:failed-one'), true, 'a simulated success resolves nothing');
   const notice = result.notices.find((n) => n.kind === 'judgment');
   const input = { model, decisions, id: notice.id, fingerprint: notice.fingerprint, read: true };
   assert.deepEqual(markOperationalNoticeRead(root, input), { id: notice.id, fingerprint: notice.fingerprint, read: true });
@@ -74,6 +83,15 @@ try {
   assert.throws(() => markOperationalNoticeRead(root, { ...input, id: `notice-${'0'.repeat(32)}` }), /not-found/);
   assert.throws(() => markOperationalNoticeRead(root, { ...input, read: 'true' }), /inbox-request-invalid/);
   markOperationalNoticeRead(root, { ...input, read: false });
+  assert.equal(operationalInbox(root, { model, decisions }).counts.unread, 4);
+  // Batch: all current or nothing.
+  const all = operationalInbox(root, { model, decisions }).notices.map(({ id, fingerprint }) => ({ id, fingerprint }));
+  assert.throws(() => markOperationalNoticesRead(root, { model, decisions, items: [...all.slice(1), { ...all[0], fingerprint: 'f'.repeat(64) }], read: true }), /inbox-notice-stale/);
+  assert.equal(operationalInbox(root, { model, decisions }).counts.unread, 4, 'a stale item marks nothing');
+  assert.throws(() => markOperationalNoticesRead(root, { model, decisions, items: [], read: true }), /inbox-request-invalid/);
+  assert.equal(markOperationalNoticesRead(root, { model, decisions, items: all, read: true }).items.length, 4);
+  assert.equal(operationalInbox(root, { model, decisions }).counts.unread, 0);
+  markOperationalNoticesRead(root, { model, decisions, items: all, read: false });
   assert.equal(operationalInbox(root, { model, decisions }).counts.unread, 4);
   const paused = baseModel();
   paused.routines = [{ routine_id: 'rt-paused', system_ref: 'sys-delta', version: '1.0.0', health_reason_code: 'routine-paused', state: { status: 'paused', paused_at: '2026-10-19T12:00:00Z' }, receipts: [] }];

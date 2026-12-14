@@ -12,7 +12,7 @@ function fixture() {
   const state = { view: 'notices', operatingAreaFilter: 'delta', localViewContext: 'notices:delta', canvas: {}, model: { routines: [{ routine_id: 'routine:a', receipts: [{ receipt_id: 'r1' }] }], run_records: [{ run_id: 'run:a' }] }, inbox: slot({ unread: false, offset: 0, limit: 50, mutation: null, mutationError: false }), metrics: slot({ system: '', workflow: '' }), files: slot(), areaFiles: slot() };
   const pending = []; const mutations = []; const actions = []; const listeners = [];
   const context = { $: () => null, state, URLSearchParams, Intl, escapeHtml, fmtDate: (v) => v || 'Sem data', empty: (a,b) => `<p>${a} ${b}</p>`, badge: (v) => `<span>${escapeHtml(v)}</span>`, label: (v) => v, render() {}, closeDrawer() {}, toast() {}, getJson(url) { return new Promise((resolve,reject) => pending.push({ url, resolve, reject })); }, mutate(url,body) { return new Promise((resolve,reject) => mutations.push({url,body,resolve,reject})); }, openJudgment(ref) { actions.push(['receipt',ref]); }, openDrawer(ref) { actions.push(['routine',ref]); }, openCase(ref) { actions.push(['decision-case',ref]); }, document: { addEventListener(type,handler) { listeners.push({type,handler}); } } };
-  const api = runInNewContext(`${section('function metricPeriod(', 'function systemOperational(')}\n({renderOperationalInbox,loadOperationalInbox,markOperationalNotice,openOperationalNotice,renderMetrics,loadBusinessMetrics,syncLocalViewContext,renderLocalWorkspace})`, context);
+  const api = runInNewContext(`${section('function metricPeriod(', 'function systemOperational(')}\n({renderOperationalInbox,loadOperationalInbox,markOperationalNotice,markAllOperationalNotices,openOperationalNotice,renderMetrics,loadBusinessMetrics,syncLocalViewContext,renderLocalWorkspace})`, context);
   for (const match of app.matchAll(/document\.addEventListener\('(click|change|submit)', \(event\) => \{/g)) {
     const end = app.indexOf('\n});', match.index) + 4;
     runInNewContext(app.slice(match.index,end), {...context,...api});
@@ -21,6 +21,7 @@ function fixture() {
   return {state,pending,mutations,actions,api,dispatch,context};
 }
 assert.match(html, /data-view="notices"/);
+assert.match(app, /\n  inbox: \{[^\n]*unread: true,/, 'the inbox opens on unread notices');
 {
   const f = fixture(); const loading = f.api.loadOperationalInbox();
   assert.match(f.api.renderOperationalInbox(), /Lendo avisos/);
@@ -28,8 +29,9 @@ assert.match(html, /data-view="notices"/);
   f.pending[0].resolve(payload); await loading;
   const markup = f.api.renderOperationalInbox(); assert.match(markup,/&lt;private&gt;/); assert.doesNotMatch(markup,/<private>/); assert.match(markup,/100 não lidos/); assert.match(markup,/1–50 de 101/); assert.equal(f.mutations.length,0,'reading list never marks read');
   f.dispatch('click','[data-inbox-page]',{inboxPage:'50'}); assert.equal(f.state.inbox.offset,50); assert.equal(f.state.inbox.loaded,false);
-  f.dispatch('change','[data-inbox-unread]',{}, {checked:true}); assert.equal(f.state.inbox.unread,true); assert.equal(f.state.inbox.offset,0);
-  const filtered = f.api.loadOperationalInbox(); assert.equal(new URL(f.pending[1].url,'http://localhost').searchParams.get('unread'),'1'); f.pending[1].resolve({...payload,notices:[],total:0}); await filtered; assert.match(f.api.renderOperationalInbox(),/Nenhum aviso não lido/);
+  f.dispatch('change','[data-inbox-unread]',{}, {value:'all'}); assert.equal(f.state.inbox.unread,false);
+  f.dispatch('change','[data-inbox-unread]',{}, {value:'unread'}); assert.equal(f.state.inbox.unread,true); assert.equal(f.state.inbox.offset,0);
+  const filtered = f.api.loadOperationalInbox(); assert.equal(new URL(f.pending[1].url,'http://localhost').searchParams.get('unread'),'1'); f.pending[1].resolve({...payload,notices:[],total:0}); await filtered; assert.match(f.api.renderOperationalInbox(),/Tudo lido/);
   const failure = f.api.loadOperationalInbox(); f.pending[2].reject(new Error('/secret/path')); await failure; assert.match(f.api.renderOperationalInbox(),/Tentar novamente/); assert.doesNotMatch(f.api.renderOperationalInbox(),/secret/);
   f.dispatch('click','[data-inbox-retry]',{}); assert.equal(f.state.inbox.loaded,false);
 }
@@ -43,8 +45,17 @@ assert.match(html, /data-view="notices"/);
   f.api.openOperationalNotice('opaque-id'); assert.equal(f.mutations.length,0,'source opening never marks read'); assert.equal(f.actions.length,1);
   const change = f.api.markOperationalNotice('opaque-id'); assert.equal(f.mutations[0].url,'/api/operational-inbox/read'); assert.deepEqual({...f.mutations[0].body},{id:'opaque-id',fingerprint:'fp-v1',read:true}); assert.match(f.api.renderOperationalInbox(),/disabled/);
   f.mutations[0].resolve({id:'opaque-id',fingerprint:'fp-v1',read:true}); await new Promise(setImmediate); assert.equal(f.pending.length,1,'mutation re-reads canonical projection'); f.pending[0].resolve({...payload,notices:[{...notice,read:true}],counts:{total:101,unread:99}}); await change;
-  assert.match(f.api.renderOperationalInbox(),/Marcar como não lido/);
+  assert.match(f.api.renderOperationalInbox(),/Marcar não lido/);
+  const bulk = f.api.markAllOperationalNotices(); assert.equal(f.mutations.length,1,'all read: nothing unread on this page');
+  await bulk;
   const stale = f.api.markOperationalNotice('opaque-id'); f.mutations[1].reject(new Error('operational-notice-stale')); await new Promise(setImmediate); assert.equal(f.pending.length,2,'stale mutation refreshes'); f.pending[1].resolve({...payload,notices:[],total:0}); await stale; assert.equal(f.state.inbox.data.notices.length,0);
+}
+{
+  const f = fixture(); f.state.inbox.loaded = true; f.state.inbox.data = {...payload,notices:[notice,{...notice,id:'second',fingerprint:'fp-2'},{...notice,id:'done',fingerprint:'fp-3',read:true}]};
+  assert.match(f.api.renderOperationalInbox(),/Marcar 2 como lidos/);
+  const bulk = f.api.markAllOperationalNotices(); assert.equal(f.mutations[0].url,'/api/operational-inbox/read');
+  assert.deepEqual(JSON.parse(JSON.stringify(f.mutations[0].body)),{items:[{id:'opaque-id',fingerprint:'fp-v1'},{id:'second',fingerprint:'fp-2'}],read:true},'only unread notices on the page');
+  f.mutations[0].resolve({}); await new Promise(setImmediate); f.pending[0].resolve({...payload,notices:[],total:0}); await bulk; assert.equal(f.state.inbox.data.notices.length,0);
 }
 {
   const f = fixture(); f.state.inbox.data = {...payload,notices:[notice,{...notice,id:'routine',target:{kind:'routine',ref:'routine:a'}},{...notice,id:'run',target:{kind:'run-record',ref:'run:a'}},{...notice,id:'case',target:{kind:'decision-case',ref:'case:a'}},{...notice,id:'bad',target:{kind:'url',ref:'https://bad'}}]};
@@ -102,7 +113,7 @@ assert.match(html, /data-view="notices"/);
 }
 // A stale persisted area is normalized only after the fresh model catalog arrives.
 for (const [selected, view, expectedArea, expectedView] of [['ghost', 'notices', '', 'notices'], ['ghost', 'area', '', 'areas'], ['ghost', 'cases', '', 'cases'], ['delta', 'metrics', 'delta', 'metrics'], ['', 'files', '', 'files']]) {
-  const state = { model: {areas:[{operating_area:'ghost'}]}, view, operatingAreaFilter:selected, initialRouteResolved:true, procedures:{}, cases:{}, skills:{}, vibeMakers:{}, runs:{}, brainGraph:null };
+  const state = { model: {areas:[{operating_area:'ghost'}]}, view, operatingAreaFilter:selected, initialRouteResolved:true, procedures:{}, cases:{}, skills:{}, vibeMakers:{}, runs:{}, review:{}, brainGraph:null };
   const pending = []; const writes = []; const renders = [];
   const context = { state, localStorage:{setItem(...args){writes.push(args);}}, render(){renders.push({view:state.view,area:state.operatingAreaFilter});}, scheduleActivationPoll(){}, getJson(url){return new Promise((resolve,reject)=>pending.push({url,resolve,reject}));} };
   const code = `${section('async function loadCases(', 'async function openCase(')}\n${section('async function loadModel()', '/* Formulário do Decision Case:')}\nloadModel`;

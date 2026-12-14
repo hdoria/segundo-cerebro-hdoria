@@ -5,6 +5,7 @@ import { evaluateAccess, loadAccessGrant } from './access-runtime.mjs';
 import { observeExecutor } from './model-executors.mjs';
 import { loadCollectorBinding, loadExecutorBinding, loadRoutineContract, loadRoutineState, routineStatePath, routineOutputDirectory, safeRoutineDestination, DESTINATION_REASON_CODES } from './routine-protocol.mjs';
 import { layout, safeRelativePath, validateSourceContract, validateSystemContract } from './system-protocol.mjs';
+import { reviewGateSystem } from './review-application.mjs';
 
 const OBSERVATION_TTL = 15 * 60_000;
 const OBSERVED_STATUSES = new Set(['ready', 'missing', 'authentication-required', 'degraded']);
@@ -93,7 +94,11 @@ export function inspectRoutinePreflight(root,routineId,{now=new Date(),trigger='
   try { workspace=insideWorkspace(root,binding.workspace_path); add('workspace','passed','executor-workspace-valid'); } catch(error) {add('workspace','blocked',error.message==='executor-workspace-outside-brain'?error.message:'executor-workspace-missing');}
   if (trigger==='schedule') { try { const {state}=loadRoutineState(root,routineId); if (state.status!=='active') add('schedule','blocked',state.status==='paused'?'routine-paused':'routine-not-active'); } catch {add('schedule','blocked','routine-state-invalid');} }
   const destinationExtra=contract.destination.kind==='local-file'?{destination_ref:contract.destination.ref}:{};
-  try {
+  let reviewGate=null;
+  try { reviewGate=reviewGateSystem(root,contract); } catch {}
+  // A gated routine only prepares a private Review Draft; its declared destination is written later, on approval.
+  if (reviewGate) add('destination','passed','destination-review-draft',destinationExtra);
+  else try {
     if (contract.destination.kind==='local-file') safeRoutineDestination(root,contract.destination.ref);
     else safeLocalPath(root, relative(resolve(root), join(routineOutputDirectory(root), 'preflight.md')));
     add('destination','passed','destination-valid',destinationExtra);

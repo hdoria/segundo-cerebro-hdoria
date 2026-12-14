@@ -146,7 +146,10 @@ try {
     confirm('execução manual');
     if (!target) fail('informe routine_id');
     const result = await runRoutine(root, target, { trigger: 'manual' });
-    present({ status: result.status, receipt_ref: result.receipt_ref, reason_code: result.receipt.reason_code });
+    present({
+      status: result.status, receipt_ref: result.receipt_ref, reason_code: result.receipt.reason_code,
+      ...(result.review_errors?.length ? { review_errors: result.review_errors } : {}),
+    });
     if (!['completed', 'no-change'].includes(result.status)) process.exitCode = 2;
     process.exit();
   }

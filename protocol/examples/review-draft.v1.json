@@ -1,0 +1,115 @@
+{
+  "protocol_version": 1,
+  "draft_id": "review-draft-sanitized",
+  "state": "prepared",
+  "origin": {
+    "routine_id": "revisao-semanal",
+    "routine_version": "1.0.0",
+    "run_id": "routine-run-sanitized",
+    "system_id": "revisao-semanal",
+    "system_version": "0.1.0",
+    "window": { "start": "2026-11-16T03:00:00.000Z", "end": "2026-11-23T03:00:00.000Z" },
+    "prepared_at": "2026-11-22T19:40:00.000Z",
+    "expires_at": "2026-11-23T03:00:00.000Z"
+  },
+  "base": [
+    { "path": "journal/2026-11-17.md", "sha256": "c42e3a2bbc80bc1e8f7aabbfdaf90eae181d4f37310d339e69184486e734e875" },
+    { "path": "journal/2026-11-20.md", "sha256": "75a7c7eaeafc2dcc899ce3959c61bc749ef139ce3be1d0e115a307adc4e8e0db" },
+    { "path": "projects/site-ficticio.md", "sha256": "679d1de369125e93c427acfec7937b418043e78f7424ae87c7bd2d64c17e023e" },
+    { "path": "revisoes/2026-w47.md", "sha256": null }
+  ],
+  "summary": [
+    {
+      "id": "dailies",
+      "label": "Dailies da semana",
+      "value": "2 de 5",
+      "evidence": [
+        { "kind": "note", "ref": "journal/2026-11-17.md" },
+        { "kind": "note", "ref": "journal/2026-11-20.md" }
+      ]
+    }
+  ],
+  "delivery": { "change_id": "nota-da-revisao" },
+  "changes": [
+    {
+      "id": "nota-da-revisao",
+      "kind": "create",
+      "target": "revisoes/2026-w47.md",
+      "after": "---\ntype: Review\n---\n\n# Revisão da semana 47\n\n## Prioridades da próxima semana\n\n<!-- cerebro:slot:prioridades -->\n",
+      "reason": "A rotina semanal registra a revisão da janela.",
+      "evidence": [
+        { "kind": "note", "ref": "journal/2026-11-17.md" },
+        { "kind": "note", "ref": "journal/2026-11-20.md" }
+      ]
+    },
+    {
+      "id": "pausar-site",
+      "kind": "mark",
+      "target": "projects/site-ficticio.md",
+      "property": "status",
+      "before": "Active",
+      "after": "Paused",
+      "reason": "O projeto não teve atualização desde 2026-11-02.",
+      "evidence": [{ "kind": "note", "ref": "projects/site-ficticio.md", "excerpt": "updated: 2026-11-02" }]
+    },
+    {
+      "id": "encerrar-site",
+      "kind": "mark",
+      "target": "projects/site-ficticio.md",
+      "property": "status",
+      "before": "Active",
+      "after": "Done",
+      "reason": "O projeto não teve atualização desde 2026-11-02.",
+      "evidence": [{ "kind": "note", "ref": "projects/site-ficticio.md", "excerpt": "updated: 2026-11-02" }]
+    }
+  ],
+  "questions": [
+    {
+      "id": "foco",
+      "source": "contract",
+      "kind": "choice",
+      "text": "o foco da semana mudou?",
+      "options": [
+        { "id": "sim", "label": "Sim, mudou", "effect": { "accept": [], "reject": [] } },
+        { "id": "nao", "label": "Não, continua", "effect": { "accept": [], "reject": [] } }
+      ],
+      "allow_free_text": true,
+      "evidence": []
+    },
+    {
+      "id": "projetos-parados",
+      "source": "agent",
+      "kind": "items",
+      "text": "O que fazer com cada projeto parado?",
+      "items": [
+        {
+          "id": "site-ficticio",
+          "label": "Site fictício",
+          "target": "projects/site-ficticio.md",
+          "options": [
+            { "id": "manter", "label": "Continua ativo", "effect": { "accept": [], "reject": ["pausar-site", "encerrar-site"] } },
+            { "id": "pausar", "label": "Pausa", "effect": { "accept": ["pausar-site"], "reject": ["encerrar-site"] } },
+            { "id": "encerrar", "label": "Termina", "effect": { "accept": ["encerrar-site"], "reject": ["pausar-site"] } }
+          ]
+        }
+      ],
+      "allow_free_text": false,
+      "evidence": [{ "kind": "note", "ref": "projects/site-ficticio.md", "excerpt": "updated: 2026-11-02" }]
+    },
+    {
+      "id": "prioridades",
+      "source": "agent",
+      "kind": "text",
+      "text": "Quais são as prioridades da próxima semana?",
+      "fills": { "change_id": "nota-da-revisao", "slot_id": "prioridades" },
+      "default": "- Fechar o orçamento fictício",
+      "evidence": [{ "kind": "task", "ref": "journal/2026-11-20.md#^tarefa-orcamento" }]
+    }
+  ],
+  "answers": {},
+  "rejected_changes": [],
+  "privacy": {
+    "content_shared_with_community": false,
+    "private_runtime_only": true
+  }
+}

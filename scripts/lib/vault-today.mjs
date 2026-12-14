@@ -4,6 +4,7 @@
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { posix, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { publicMarkdownParts } from './note-visibility.mjs';
+import { localDate } from './note-tasks.mjs';
 
 const DAY_MS = 86_400_000;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -244,7 +245,8 @@ export function vaultToday(root, config, { now = new Date() } = {}) {
     dirs[key] = inside(root, config[key]) ? config[key] : null;
   }
   const staleDays = Number.isInteger(config.staleDays) && config.staleDays > 0 ? config.staleDays : 7;
-  const today = now.toISOString().slice(0, 10);
+  // Data no fuso de quem usa, como em Tarefas: em UTC-3 a data UTC vira o dia depois das 21h.
+  const today = localDate(now);
   const projects = dirs.projects ? notes(root, dirs.projects) : [];
   const active = projects.filter((project) => project.meta.status === 'Active');
   const stale = active

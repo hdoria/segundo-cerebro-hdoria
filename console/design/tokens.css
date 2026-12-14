@@ -515,6 +515,7 @@
   --font-size-code: 10px;
   --font-size-map-meta: 9px;
   --font-size-map-label: 10.5px;
+  --font-size-map-area-label: 13px;
   --line-height-display: 1.1;
   --duration-reduced: .001ms;
   --duration-spin: 700ms;
@@ -549,6 +550,11 @@
   --canvas-opacity-edge-selected: .9;
   --canvas-opacity-edge-neighbor: .66;
   --canvas-opacity-edge-inactive: .05;
+  --canvas-opacity-edge-brain-latent: 0;
+  --canvas-hull-fill-opacity: .07;
+  --canvas-hull-stroke-opacity: .22;
+  --canvas-hull-stroke-width: 1px;
+  --canvas-hull-padding: 16px;
   --canvas-dash-actual-on: 7px;
   --canvas-dash-actual-off: 4px;
   --canvas-dash-brain-on: 1px;
@@ -579,13 +585,10 @@
   --canvas-column-center-y: 340px;
   --canvas-column-row-gap: 112px;
   --canvas-brain-radius-source: 320px;
-  --canvas-brain-radius-system: 560px;
   --canvas-brain-radius-area: 800px;
-  --canvas-brain-radius-routine: 710px;
-  --canvas-brain-radius-orphan: 960px;
-  --canvas-brain-radius-handoff: 1020px;
   --canvas-brain-squash: .8;
-  --canvas-brain-routine-angle: .11;
+  --canvas-brain-cluster-spacing: 128px;
+  --canvas-brain-cluster-gap: 72px;
   --canvas-brain-handoff-inset: .72;
   --canvas-brain-handoff-stack-gap: 30px;
   --canvas-motion-easing: ease-out;
@@ -698,7 +701,7 @@
 
 :root { --canvas-brain-handoff-lanes: 3; --viewport-dialog-height: 90vh; }
 
-/* Authored monogram and ambient canvas presentation. */
+/* Authored monogram presentation. */
 :root {
   --identity-default-accent: var(--surface-3);
   --identity-ink-on-light: var(--palette-light-text);
@@ -706,36 +709,6 @@
   --identity-size: 44px;
   --identity-font-size: 19px;
   --identity-font-weight: 600;
-  --particles-primary-color: var(--blue);
-  --particles-secondary-color: var(--violet);
-  --particles-neutral-color: var(--text-3);
-  --particles-orbit-color: color-mix(in srgb,var(--blue) 14%,transparent);
-  --particles-size-base: .8;
-  --particles-size-step: .5;
-  --particles-alpha-base: .16;
-  --particles-alpha-step: .08;
-  --particles-center-y: .55;
-  --particles-ellipse-ratio: .72;
-  --particles-motion-base: .00005;
-  --particles-motion-step: .000016;
-  --particles-orbit-motion: .004;
-  --particles-orbit-dash: 3;
-  --particles-orbit-gap: 9;
-  --particles-inner-alpha-max: .6;
-  --particles-inner-alpha-boost: .2;
-}
-
-:root {
-  --particles-dpr-max: 1.5;
-  --particles-count-low: 36;
-  --particles-count: 72;
-  --particles-turns: 7.3;
-  --particles-inner-radius-min: .02;
-  --particles-inner-radius-range: .11;
-  --particles-outer-radius-min: .14;
-  --particles-outer-radius-range: .34;
-  --particles-orbit-inner-radius: .13;
-  --particles-orbit-outer-radius: .2;
 }
 
 :root {

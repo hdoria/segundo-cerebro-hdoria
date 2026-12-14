@@ -1309,8 +1309,19 @@ function typedNotes(root, knowledgeRoot, noteTypes, objectLists) {
       slug: note.relative.slice(note.relative.lastIndexOf('/') + 1, -3),
       data: parseFrontmatter(note.content, { objectLists }),
     }))
-    .filter((note) => noteTypes.has(String(note.data.type || '').trim()) && !isDraft(note.path))
+    .filter((note) => noteTypes.has(noteType(note.data)) && !isDraft(note.path))
     .sort((left, right) => left.path.localeCompare(right.path));
+}
+
+const noteType = (data) => String(data.type || '').trim();
+
+// O type compilável de um texto de nota, lido como a compilação lê, ou null. Quem não
+// pode gravar nota que vira contrato (a aplicação de uma revisão) pergunta aqui, para a
+// recusa e a compilação nunca divergirem sobre o que é contrato.
+export function contractNoteType(text) {
+  const objectLists = VAULT_CONTRACT_TYPES.flatMap((compiler) => compiler.objectListFields || []);
+  const type = noteType(parseFrontmatter(text, { objectLists }));
+  return VAULT_CONTRACT_TYPES.some((compiler) => compiler.noteType === type) ? type : null;
 }
 
 // Fonte declarada numa nota de Sistema é wikilink para a nota DataSource. O compilador

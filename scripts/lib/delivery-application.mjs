@@ -1,15 +1,13 @@
 // Explicit, version-bound publication of an approved private draft. This module
 // never invokes an executor. Snapshots stay under the local private runtime.
-import { createHash, randomUUID } from 'node:crypto';
-import {
-  closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync,
-  openSync, readSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeSync,
-} from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { existsSync, readdirSync, renameSync, rmdirSync, unlinkSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { layout, REF_ID_RE } from './system-protocol.mjs';
 import { loadRoutineContract, readRoutineRunReceipt } from './routine-protocol.mjs';
 import { readPrivateRoutineOutput } from './judgment-protocol.mjs';
 import { publicMarkdownParts } from './note-visibility.mjs';
+import { isIsoTimestamp, isSafeVaultRef, safeLocalFiles, sha256Hex } from './safe-local-files.mjs';
 
 export const DELIVERY_APPLICATION_PREVIEW_TTL_MS = 15 * 60 * 1000;
 export const MAX_DELIVERY_APPLICATION_BYTES = 512 * 1024;
@@ -19,14 +17,15 @@ const APPLICATION_ID = /^application-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9
 const START = '<!-- ai:start -->';
 const END = '<!-- ai:end -->';
 const secret = /Bearer\s+|-----BEGIN .*PRIVATE KEY-----|\b(?:sk|ghp|xoxb)[-_A-Za-z0-9]{12,}/i;
-const sha = value => createHash('sha256').update(value).digest('hex');
+const sha = sha256Hex;
 const fail = code => { throw new Error(`delivery-application-${code}`); };
 const validHash = value => typeof value === 'string' && HASH.test(value);
 const hashOrNull = value => value === null || validHash(value);
 const validId = value => typeof value === 'string' && REF_ID_RE.test(value);
-const validIso = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
-const same = (a, b) => a.dev === b.dev && a.ino === b.ino && a.mode === b.mode;
-const inside = (root, path) => { const rel = relative(root, path); return !!rel && !rel.startsWith('..') && !isAbsolute(rel); };
+const validIso = isIsoTimestamp;
+const { chain, assertChain, readBounded, secureDirectory, writeExclusive, atomic } = safeLocalFiles({
+  fail, maxBytes: MAX_DELIVERY_APPLICATION_BYTES, tempPrefix: '.delivery-',
+});
 function nowIso(clock = () => new Date()) {
   const value = new Date(typeof clock === 'function' ? clock() : clock);
   if (!Number.isFinite(value.getTime())) fail('clock-invalid');
@@ -39,105 +38,17 @@ function date(value) {
     || !Number.isFinite(Date.parse(`${value}T00:00:00Z`)) || new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) !== value) fail('date-invalid');
   return value;
 }
-function safeRef(value) {
-  if (typeof value !== 'string' || isAbsolute(value) || value.includes('\\') || value.length > 240
-    || value.split('/').some(part => !part || part.startsWith('.') || /^(private|privado)$/i.test(part)
-      || !/^[A-Za-z0-9][A-Za-z0-9_. -]*$/.test(part))) fail('target-invalid');
-  return value;
-}
+function safeRef(value) { if (!isSafeVaultRef(value)) fail('target-invalid'); return value; }
 function targetFor(root, targetDate) {
   const daily = safeRef(layout(root).vault?.daily || 'journal');
   const ref = `${daily}/${date(targetDate)}.md`;
   return { target_ref: ref, path: resolve(root, ref) };
-}
-// Snapshot every existing component and reject symlinks/hardlinked files. A
-// second check binds an opened fd and its parents to the authorized identities.
-function chain(root, path) {
-  const base = resolve(root);
-  if (base !== path && !inside(base, path)) fail('path-invalid');
-  const paths = [base]; let current = base;
-  for (const part of relative(base, path).split(sep).filter(Boolean)) { current = join(current, part); paths.push(current); }
-  const identities = [];
-  for (let i = 0; i < paths.length; i++) {
-    let stat;
-    try { stat = lstatSync(paths[i]); } catch (error) { if (error.code === 'ENOENT') return { paths, identities }; throw error; }
-    if (stat.isSymbolicLink()) fail('symlink-blocked');
-    if (i < paths.length - 1 && !stat.isDirectory()) fail('path-invalid');
-    if (stat.isFile() && stat.nlink !== 1) fail('hardlink-blocked');
-    identities.push({ dev: stat.dev, ino: stat.ino, mode: stat.mode });
-  }
-  return { paths, identities };
-}
-function assertChain(root, path, previous, fdStat = null) {
-  const actual = chain(root, path);
-  if (actual.identities.length !== previous.identities.length
-    || actual.identities.some((entry, i) => !same(entry, previous.identities[i]))
-    || (fdStat && !same(fdStat, previous.identities.at(-1)))) fail('identity-changed');
-}
-function readBounded(root, path, { optional = false, max = MAX_DELIVERY_APPLICATION_BYTES } = {}) {
-  let fd;
-  try {
-    const authorized = chain(root, path);
-    if (authorized.identities.length < authorized.paths.length) {
-      if (optional) return { text: '', hash: null, mode: 0o600, identity: authorized };
-      fail('file-missing');
-    }
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const stat = fstatSync(fd); assertChain(root, path, authorized, stat);
-    if (!stat.isFile() || stat.nlink !== 1) fail('file-invalid');
-    if (stat.size > max) fail('file-too-large');
-    const bytes = Buffer.alloc(max + 1); let used = 0;
-    while (used < bytes.length) { const size = readSync(fd, bytes, used, bytes.length - used, null); if (!size) break; used += size; }
-    assertChain(root, path, authorized, fstatSync(fd));
-    if (used > max) fail('file-too-large');
-    const buffer = bytes.subarray(0, used);
-    if (buffer.includes(0)) fail('file-binary');
-    let text;
-    // Preserve BOM and CRLF bytes exactly for manual content and snapshots.
-    try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer); } catch { fail('file-encoding-invalid'); }
-    return { text, hash: sha(buffer), mode: stat.mode & 0o777, identity: authorized };
-  } catch (error) {
-    if (error.code === 'ELOOP') fail('symlink-blocked');
-    if (error.code === 'ENOENT') fail('identity-changed');
-    throw error;
-  } finally { if (fd !== undefined) closeSync(fd); }
 }
 function contentAllowed(text) {
   try { publicMarkdownParts(text); } catch { fail('content-private'); }
   if (secret.test(text)) fail('content-secret');
 }
 function privateBase(root) { return resolve(root, '.cerebro/runtime/delivery-applications'); }
-function secureDirectory(root, path) {
-  const before = chain(root, path);
-  for (let i = before.identities.length; i < before.paths.length; i++) {
-    const parent = dirname(before.paths[i]); const authorized = chain(root, parent);
-    try { mkdirSync(before.paths[i], { mode: 0o700 }); } catch (error) { if (error.code !== 'EEXIST') throw error; }
-    assertChain(root, parent, authorized);
-    const stat = lstatSync(before.paths[i]);
-    if (stat.isSymbolicLink() || !stat.isDirectory()) fail('symlink-blocked');
-  }
-  const stat = lstatSync(path);
-  if (!stat.isDirectory()) fail('path-invalid');
-}
-function writeExclusive(root, path, text, mode = 0o600) {
-  const parent = dirname(path); const authorized = chain(root, parent); let fd;
-  try {
-    fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
-    assertChain(root, parent, authorized);
-    const bytes = Buffer.from(text); let used = 0;
-    while (used < bytes.length) used += writeSync(fd, bytes, used, bytes.length - used);
-    fsyncSync(fd); assertChain(root, parent, authorized);
-  } finally { if (fd !== undefined) closeSync(fd); }
-}
-function atomic(root, path, text, mode = 0o600, beforeCommit = () => {}) {
-  const temporary = join(dirname(path), `.delivery-${randomUUID()}.tmp`);
-  try {
-    writeExclusive(root, temporary, text, mode);
-    const authorized = chain(root, dirname(path));
-    beforeCommit(); assertChain(root, dirname(path), authorized);
-    renameSync(temporary, path);
-  } finally { try { unlinkSync(temporary); } catch (error) { if (error.code !== 'ENOENT') throw error; } }
-}
 function metadataKeys(value, keys) {
   return value && typeof value === 'object' && !Array.isArray(value)
     && Object.keys(value).length === keys.length && Object.keys(value).every(key => keys.includes(key));

@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { designTestStyles } from './lib/console-design-test-fixture.mjs';
 import {
+  areaHullMembers,
   operationalLevels,
   operationalPositions,
   readableViewportPlan,
@@ -63,5 +64,25 @@ const alreadyReadable = readableViewportPlan(model, 0.9, styles);
 assert.equal(alreadyReadable.zoom, 0.9);
 assert.equal(alreadyReadable.clamped, false);
 assert.deepEqual(alreadyReadable.focus_ids, []);
+
+const companyMap = {
+  graph_type: 'brain',
+  nodes: ['area:sales', 'area:empty', 'system:crm', 'system:ads', 'routine:weekly', 'source:drive', 'area:ops', 'system:ops']
+    .map((id) => ({ id, kind: id.split(':')[0] })),
+  edges: [
+    { id: 'a', source: 'area:sales', target: 'system:crm', relation: 'contains' },
+    { id: 'b', source: 'area:sales', target: 'system:ads', relation: 'contains' },
+    { id: 'c', source: 'system:crm', target: 'routine:weekly', relation: 'operates' },
+    { id: 'd', source: 'source:drive', target: 'system:crm', relation: 'primary' },
+    { id: 'e', source: 'area:ops', target: 'system:ops', relation: 'contains' },
+    { id: 'f', source: 'system:ops', target: 'routine:missing', relation: 'operates' },
+  ],
+};
+const hulls = areaHullMembers(companyMap);
+assert.deepEqual([...hulls.keys()], ['area:sales', 'area:ops']);
+assert.deepEqual(hulls.get('area:sales'), ['area:sales', 'system:crm', 'routine:weekly', 'system:ads']);
+assert.deepEqual(hulls.get('area:ops'), ['area:ops', 'system:ops'], 'routines absent from the graph are not members');
+assert.equal(hulls.has('area:empty'), false, 'an Area without Systems gets no hull');
+assert.equal([...hulls.values()].flat().includes('source:drive'), false, 'Sources never join an Area hull');
 
 console.log('✅ Canvas layout readability: semantic columns and readable framing verified.');

@@ -1,5 +1,15 @@
 # Mudanças do Cérebro hdoria
 
+## v1.47.0 - 2026-12-14 · revisão passo a passo e agenda no Hoje
+
+- Revisão interativa: uma rotina com aprovação prepara um rascunho de revisão, e o Console abre uma sessão passo a passo com perguntas fechadas, caixas vazias para reescrever o texto e o motivo quando a preparação é recusada. Confirmar aplica o rascunho no vault com recibo; descartar não grava nada. A aplicação grava só notas markdown comuns, recusa notas que o compilador de contratos seleciona, desfaz só o que ela mesma escreveu e reconcilia uma aplicação interrompida em qualquer tela. As escolhas do dono ficam registradas no fim da nota entregue.
+- Agenda do Google: com a conta conectada, o Hoje mostra os eventos de hoje e de amanhã, e a preparação da revisão também recebe a agenda. O app Métis ainda está em teste no Google, então o client OAuth não vem no pacote e o botão de conectar só aparece com `CEREBRO_GOOGLE_CLIENT_ID` e `CEREBRO_GOOGLE_CLIENT_SECRET` definidos. O README explica o que a conexão guarda.
+- Segredos gerados por programa vão para o chaveiro do sistema pela entrada padrão.
+- Canvas: o mapa da empresa agrupa as notas por área, com contorno, rótulos com peso e arestas de fonte só no foco. Sai o fundo decorativo.
+- Avisos virou tabela que abre nos não lidos, com marcação em lote, e esconde falhas que uma run posterior superou.
+- Console: nome Métis, ícones Phosphor no menu e na barra do topo, barra do topo só com ícones, e o Hoje calcula a data no fuso local.
+- Rotinas do Claude Code rodam sem os servidores MCP do dono.
+
 ## v1.46.0 - 2026-11-21 · comunidade pelo lançador e skills sem citação de palestra
 
 - O lançador do vault ganha `community-mcp-config` e `stage-community-release`. Na instalação com vault e motor separados, os dois comandos agora rodam a partir do vault: o gerador da configuração MCP aponta o servidor para o motor e o `--root` para o vault, e recusa o motor como raiz. Os guias mostram a forma pelo lançador e mantêm a manual como alternativa.

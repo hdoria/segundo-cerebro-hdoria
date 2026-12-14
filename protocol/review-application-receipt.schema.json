@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cerebro.hdoria.me/schemas/review-application-receipt-v1.json",
+  "title": "Review Application Receipt V1",
+  "description": "Recibo privado da decisão final sobre um Rascunho de revisão: aplicado no vault ou descartado. Guarda quem decidiu, o que foi aceito e recusado, as respostas por id (texto livre só como hash) e o hash final de cada arquivo gravado. Regras cruzadas vivem em scripts/lib/review-application.mjs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol_version", "receipt_id", "outcome", "decided_at", "approved_by", "draft_id", "draft_sha256",
+    "origin", "plan_digest", "accepted_changes", "rejected_changes", "answers", "files", "privacy"
+  ],
+  "properties": {
+    "protocol_version": { "const": 1 },
+    "receipt_id": { "type": "string", "pattern": "^review-application-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$" },
+    "outcome": { "enum": ["applied", "discarded"] },
+    "decided_at": { "type": "string", "format": "date-time" },
+    "approved_by": { "$ref": "#/$defs/ref" },
+    "draft_id": { "$ref": "#/$defs/ref" },
+    "draft_sha256": { "description": "Hash do Rascunho gravado no estado final (applied ou discarded).", "$ref": "#/$defs/hash" },
+    "origin": { "description": "Cópia de origin do Rascunho.", "type": "object" },
+    "plan_digest": { "description": "Digest da prévia confirmada; null no descarte.", "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
+    "accepted_changes": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+    "rejected_changes": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+    "answers": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" },
+      "additionalProperties": {
+        "type": "object", "additionalProperties": false, "required": ["answered_at"],
+        "properties": {
+          "answered_at": { "type": "string", "format": "date-time" },
+          "option_id": { "$ref": "#/$defs/id" },
+          "items": { "type": "object", "additionalProperties": { "$ref": "#/$defs/id" } },
+          "text_sha256": { "description": "Hash do texto livre; o texto fica na nota ou em lugar nenhum, nunca no recibo.", "$ref": "#/$defs/hash" }
+        }
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["path", "operation", "before_sha256", "after_sha256"],
+        "properties": {
+          "path": { "type": "string", "maxLength": 240 },
+          "operation": { "enum": ["create", "update", "delete"] },
+          "before_sha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
+          "after_sha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" }
+        }
+      }
+    },
+    "privacy": {
+      "type": "object", "additionalProperties": false,
+      "required": ["content_shared_with_community", "private_runtime_only"],
+      "properties": {
+        "content_shared_with_community": { "const": false },
+        "private_runtime_only": { "const": true }
+      }
+    }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" },
+    "ref": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" },
+    "hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+  }
+}

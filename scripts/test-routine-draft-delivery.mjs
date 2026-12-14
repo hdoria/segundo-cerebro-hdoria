@@ -30,6 +30,7 @@ try {
   };
   assert.equal(runModelExecutor(binding, routine, 'fictional input', { spawn }).ok, true);
   assert.equal(observedArgs[observedArgs.indexOf('--permission-mode') + 1], 'plan');
+  assert.ok(observedArgs.includes('--strict-mcp-config'), 'routines never load the owner MCP servers');
   assert.equal(observedArgs[observedArgs.indexOf('--tools') + 1], 'Read,Glob,Grep', 'draft executor must restrict available built-in tools');
   assert.equal(observedArgs.includes('--model'), false, 'account default must not be sent as a fake model identifier');
   const explicit = structuredClone(routine); explicit.executor.requested_model = 'sonnet';

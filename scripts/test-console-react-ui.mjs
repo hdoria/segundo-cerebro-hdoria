@@ -25,7 +25,7 @@ const source = readFileSync(new URL('../console/app.js',import.meta.url),'utf8')
 assert.doesNotMatch(source,/\.innerHTML\s*=/,'all workspace DOM must pass exclusive React renderer');
 assert.doesNotMatch(readFileSync(new URL('../console/ui/index.jsx',import.meta.url),'utf8'),/dangerouslySetInnerHTML/);
 const html = readFileSync(new URL('../console/index.html',import.meta.url),'utf8');
-assert.match(html, /id="open-palette"[^>]*aria-label="Buscar e navegar"/, 'search remains named when mobile hides its visible label');
+assert.match(html, /id="open-palette"[^>]*aria-label="Buscar e navegar \(⌘K\)"/, 'search is an icon button with an accessible name');
 assert.match(html, /id="collapse-nav"[^>]*aria-label="Encolher menu"/, 'collapsed navigation control retains an explicit name');
 assert.match(source, /collapsed \? 'Expandir menu' : 'Encolher menu'/);
 assert.equal(ui.normalizeTheme('invalid'),'system');
@@ -37,6 +37,11 @@ for (const name of ['x','external-link','copy','chevron-left','chevron-right','c
   assert.ok(html.includes(`id="i-${name}"`),'every shared action references a shipped Lucide sprite symbol');
 }
 assert.throws(()=>ui.iconMarkup('untrusted" onclick="bad'), /Unknown shared action icon/);
+const spriteIds = new Set([...html.matchAll(/<(?:g|symbol) id="([\w-]+)"/g)].map(match => match[1]));
+for (const [, ref] of `${html}${source}`.matchAll(/href="#([\w-]+)"/g)) assert.ok(spriteIds.has(ref), `icon #${ref} is shipped in the sprite`);
+const chrome = html.slice(html.indexOf('<aside class="sidebar">'), html.indexOf('<div id="page-scroll"'));
+assert.doesNotMatch(chrome, /href="#i-/, 'sidebar and top bar use the Phosphor icons shared with Métis');
+assert.match(chrome, /class="ph-icon" aria-hidden="true"><use href="#ph-sidebar-simple"/);
 assert.doesNotMatch(source, /<p class="micro">(?:Mapa inteiro|Rotinas do Cérebro|Seu Cérebro hoje)<\/p>/);
 assert.match(source, /<p class="micro">\$\{escapeHtml\(origin\)\} · \$\{escapeHtml\(routine.system_ref\)\}<\/p>/,'object provenance is retained');
 assert.match(source, /Ver mais \$\{laterDecisions.length\} decisões\$\{iconMarkup\('chevron-down'\)\}/);

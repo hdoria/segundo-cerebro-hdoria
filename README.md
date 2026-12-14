@@ -6,7 +6,7 @@
 
 <br/>
 
-<a href="#-instalar"><img src="https://img.shields.io/badge/instalar-v1.46.0-4B5BD6?style=for-the-badge&logo=github&logoColor=ECEAE5" alt="Instalar" /></a>
+<a href="#-instalar"><img src="https://img.shields.io/badge/instalar-v1.47.0-4B5BD6?style=for-the-badge&logo=github&logoColor=ECEAE5" alt="Instalar" /></a>
 <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/vers%C3%A3o-1.46.0-1A1A19?style=for-the-badge" alt="Versão 1.46.0" /></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/motor-MIT-1A1A19?style=for-the-badge" alt="Motor MIT" /></a>
 <a href="https://tolaria.md"><img src="https://img.shields.io/badge/Tolaria-1A1A19?style=for-the-badge&logo=markdown&logoColor=8E9AF3" alt="Tolaria" /></a>
@@ -166,10 +166,10 @@ As notas seguem o formato do Tolaria e do Obsidian: frontmatter com `type`, `sta
 ## 📥 Instalar
 
 ```bash
-curl -L https://github.com/hdoria/segundo-cerebro-hdoria/archive/refs/tags/v1.46.0.tar.gz | tar -xz
+curl -L https://github.com/hdoria/segundo-cerebro-hdoria/archive/refs/tags/v1.47.0.tar.gz | tar -xz
 cd segundo-cerebro-hdoria-1.46.0
-node scripts/install.mjs --tag v1.46.0           # mostra o que vai criar
-node scripts/install.mjs --tag v1.46.0 --apply   # cria as duas pastas
+node scripts/install.mjs --tag v1.47.0           # mostra o que vai criar
+node scripts/install.mjs --tag v1.47.0 --apply   # cria as duas pastas
 ```
 
 Depois abra o vault no agente e peça pra começar:
@@ -261,6 +261,7 @@ A prévia mostra cada arquivo que muda no motor e no vault. Só aplica com o has
 
 - **Suas notas ficam no seu computador.** O Segundo Cérebro não sobe nenhuma nota pra nuvem.
 - **Na hora de rodar uma rotina com o Claude ou o Codex**, só o contexto necessário vai pro provedor que você escolheu. Esse envio não entra no Git, na telemetria nem nos recibos.
+- **Agenda do Google**: quando você conecta a conta Google na tela Hoje, o Console pede só leitura da lista de agendas e dos eventos. A autorização fica no cofre do sistema (Keychain no Mac), nunca no vault nem no Git, e só a hora, o título e o nome da agenda chegam à tela. Desconectar no Console apaga a autorização e revoga o acesso no Google. Você também pode revogar em myaccount.google.com/permissions.
 - **Telemetria técnica**: na instalação e quando você usa algumas skills (`/daily`, `/guardar`, `/operar` e outras), o motor manda um id aleatório da instalação, a versão, o sistema operacional, o agente e o nome do evento pra `https://cerebro.vibemakers.com.br`. Se você cadastrou o seu e-mail no `/comecar`, ele vai junto. O conteúdo das notas nunca vai. Falha de envio nunca trava nada. Pra desligar:
 
 ```bash

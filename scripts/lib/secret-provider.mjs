@@ -9,6 +9,8 @@ import { spawnSync } from 'node:child_process';
 
 const CREDENTIAL_REF_RE = /^[a-z][a-z0-9-]{1,31}:[A-Za-z0-9][A-Za-z0-9_./:-]{0,223}$/;
 const SERVICE = 'me.hdoria.cerebro';
+// Tokens OAuth e afins: sem aspas, espaço ou quebra de linha, que mudariam o comando do `security -i`.
+const GENERATED_SECRET_RE = /^[A-Za-z0-9._~\/+=-]{1,4096}$/;
 
 export class SecretProviderError extends Error {
   constructor(reasonCode, message) {
@@ -71,6 +73,7 @@ class UnavailableSecretProvider {
   getSecret() { return this.fail(); }
   setSecret() { return this.fail(); }
   setSecretInteractive() { return this.fail(); }
+  storeGeneratedSecret() { return this.fail(); }
   deleteSecret() { return this.fail(); }
 }
 
@@ -99,6 +102,8 @@ class MemorySecretProvider {
     if (typeof secret !== 'string' || secret.length === 0) throw new SecretProviderError('secret-empty', 'segredo vazio');
     this.store.set(credentialRef(ref), secret);
   }
+
+  storeGeneratedSecret(ref, secret) { this.setSecret(ref, secret); }
 
   deleteSecret(ref) { return this.store.delete(credentialRef(ref)); }
 }
@@ -152,6 +157,19 @@ class MacOSKeychainProvider {
     safeSpawn(this.spawn, '/usr/bin/security', [
       'add-generic-password', ...this.args(ref), '-U', '-w',
     ], { stdio: 'inherit' }, 'credential-store-failed', 'Keychain não armazenou a credencial');
+  }
+
+  // Segredo gerado por programa (token OAuth), sem pessoa para digitar no prompt. Vai pela entrada
+  // padrão do `security -i`, nunca pelo argv, e é relido para confirmar a gravação.
+  storeGeneratedSecret(ref, secret) {
+    if (!this.available) throw new SecretProviderError(this.reasonCode, 'Keychain indisponível');
+    if (typeof secret !== 'string' || !GENERATED_SECRET_RE.test(secret)) throw new SecretProviderError('secret-invalid', 'segredo gerado com formato inesperado');
+    safeSpawn(this.spawn, '/usr/bin/security', ['-i'], {
+      input: `add-generic-password -a "${credentialRef(ref)}" -s "${SERVICE}" -U -w "${secret}"\n`,
+      encoding: 'utf8',
+      stdio: ['pipe', 'ignore', 'ignore'],
+    }, 'credential-store-failed', 'Keychain não armazenou a credencial');
+    if (this.getSecret(ref) !== secret) throw new SecretProviderError('credential-store-failed', 'Keychain não armazenou a credencial');
   }
 
   deleteSecret(ref) {
@@ -213,6 +231,8 @@ class LinuxSecretServiceProvider {
     }, 'credential-store-failed', 'Secret Service não armazenou a credencial');
   }
 
+  storeGeneratedSecret(ref, secret) { this.setSecret(ref, secret); }
+
   deleteSecret(ref) {
     if (!this.available) throw new SecretProviderError(this.reasonCode, 'Secret Service indisponível');
     if (!this.hasSecret(ref)) return false;
@@ -265,6 +285,8 @@ class WindowsDpapiProvider {
       input: secret, encoding: 'utf8', stdio: ['pipe', 'ignore', 'ignore'],
     }, 'credential-store-failed', 'DPAPI não armazenou a credencial');
   }
+
+  storeGeneratedSecret(ref, secret) { this.setSecret(ref, secret); }
 
   getSecret(ref) {
     if (!this.available) throw new SecretProviderError(this.reasonCode, 'DPAPI indisponível');
